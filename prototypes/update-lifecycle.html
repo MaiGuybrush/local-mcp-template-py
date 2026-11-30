@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE 更新生命週期</title>
+<style>
+  body { font: 15px/1.6 system-ui, "Microsoft JhengHei", sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; color: #1c2230; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 4px } h2 { font-size: 16px; margin: 28px 0 8px }
+  button { font: inherit; padding: 4px 12px; margin: 3px 4px 3px 0; border: 1px solid #2c5fd4; background: #fff; color: #2c5fd4; border-radius: 6px; cursor: pointer }
+  button:disabled { opacity: .35; cursor: default } button.on { background: #2c5fd4; color: #fff }
+  .box { border: 1px solid #d9dde6; border-radius: 8px; padding: 10px 14px; margin: 8px 0 }
+  table { border-collapse: collapse; width: 100% } td, th { text-align: left; padding: 3px 8px; border-bottom: 1px solid #eceef3; vertical-align: top }
+  #log div:first-child { font-weight: 600; background: #eef3ff }
+  .muted { color: #6a7285 }
+</style>
+</head>
+<body>
+<h1>更新生命週期（拋棄式原型）</h1>
+<p>要回答：MCP client 隨時開關 server 的前提下，下面這套「何時檢查、下載、套用、回滾」規則，遇到麻煩情況時行為是否可接受？</p>
+
+<details class="box" open><summary><b>原型假設的規則（要你挑毛病的對象）</b></summary>
+<ol>
+<li><b>啟動器</b>：固定路徑、自帶一份很小的 embeddable Python，MCP client 設定永遠指向它。第一版啟動器不自我更新。</li>
+<li><b>選版本</b>：不用指標檔。啟動器挑「版本目錄裡最新且未標壞」的版本。</li>
+<li><b>檢查時機</b>：server 就緒後在背景檢查（長時間執行者定時再查）。啟動路徑不碰網路。</li>
+<li><b>下載</b>：持有跨行程鎖的那一份才做（行程死掉鎖自動釋放）。暫存區下載 → 雜湊 → 解壓 → <b>用新版自己跑一次自我檢查</b> → 一次改名進版本目錄。中斷就整包重抓。只做全量包。</li>
+<li><b>套用</b>：下次啟動才換版，不打斷執行中的工作階段，server 不自行結束。</li>
+<li><b>健康</b>：新版載入完成、開始讀 stdin <u>之前</u>寫下「健康」標記。寫過就永遠不回滾。</li>
+<li><b>回滾</b>：健康前就自己當掉（或 15 秒沒就緒），啟動器<b>當場改跑前一版</b>（stdin 尚未被讀，client 無感）。累計 2 次才標壞，標壞的版本不再下載。client 主動關閉不算失敗。</li>
+<li><b>清理</b>：保留目前版與前一個健康版；更舊的先試刪其 python.exe，刪不掉代表使用中，下次再清。</li>
+<li><b>stdout</b>：啟動器與更新器只寫 log 檔 / stderr；自我檢查子行程輸出導到 log。</li>
+<li><b>撤回發布</b>：電腦上不降版；要修就發更高版號。</li>
+</ol>
+</details>
+
+<h2>情境導覽</h2>
+<div id="tabs"></div>
+<div class="box" id="scenario"><span class="muted">選一個情境，或直接用下面的自由操作。</span></div>
+
+<h2>目前狀態</h2>
+<div id="state"></div>
+
+<h2>自由操作</h2>
+<div id="free"></div>
+
+<h2>發生了什麼（新的在上）</h2>
+<div class="box" id="log"></div>
+
+<script>
+// ---- 純邏輯模組：(state, action) => state。不碰 DOM。 ----
+const Lifecycle = (() => {
+  const KIND = { good: '正常', broken: '缺相依（自我檢查會抓到）', crash: '啟動就當（只有真的啟動才抓到）', corrupt: '檔案損毀（雜湊不符）' };
+  const init = () => ({
+    source: [{ v: 1, kind: 'good', released: true }], offline: false,
+    versions: { 1: { kind: 'good', healthy: true, fails: 0, bad: false } },
+    partial: null, lock: null, instances: [], nextId: 1, log: []
+  });
+  const newestFirst = s => Object.keys(s.versions).map(Number).sort((a, b) => b - a);
+  const pick = (s, skip = []) => newestFirst(s).find(v => !s.versions[v].bad && !skip.includes(v));
+  const running = i => i.phase !== 'closed' && i.phase !== 'failed';
+  const STEPS = { check: '檢查更新', download: '下載完成', verify: '驗雜湊並解壓', selfcheck: '新版自我檢查、上架到版本目錄', cleanup: '清理舊版' };
+
+  function reduce(prev, a) {
+    const s = structuredClone(prev);
+    const say = t => s.log.unshift(t);
+    const inst = s.instances.find(i => i.id === a.id);
+    const releaseLock = i => { if (s.lock === i.id) s.lock = null; i.target = null; };
+
+    if (a.type === 'publish') {
+      const v = s.source.length + 1;
+      s.source.push({ v, kind: a.kind, released: true });
+      say(`開發者發布 v${v}：${KIND[a.kind]}`);
+    } else if (a.type === 'withdraw') {
+      const r = [...s.source].reverse().find(x => x.released);
+      if (r) { r.released = false; say(`開發者撤回 v${r.v}。已裝的電腦不降版。`); }
+    } else if (a.type === 'offline') {
+      s.offline = !s.offline; say(s.offline ? '更新來源連不上' : '更新來源恢復');
+    } else if (a.type === 'start') {
+      const v = pick(s);
+      if (v === undefined) { say(`${a.client}：沒有可用版本，啟動失敗（訊息寫 stderr）`); return s; }
+      s.instances.push({ id: s.nextId++, client: a.client, v, phase: 'starting', step: null, target: null, tried: [] });
+      say(`${a.client} 啟動 server，啟動器挑 v${v}`);
+    } else if (inst && a.type === 'boot') {
+      const m = s.versions[inst.v];
+      if (m.kind !== 'crash') {
+        m.healthy = true; inst.phase = 'ready'; inst.step = 'check';
+        say(`${inst.client}：v${inst.v} 就緒，寫下健康標記，開始服務`);
+      } else {
+        if (!m.healthy) m.fails++;
+        if (m.fails >= 2) m.bad = true;
+        inst.tried.push(inst.v);
+        const fallback = pick(s, inst.tried);
+        const why = `v${inst.v} 就緒前當掉（累計 ${m.fails} 次${m.bad ? '，標壞' : ''}）`;
+        if (fallback === undefined) { inst.phase = 'failed'; say(`${inst.client}：${why}，沒有可退的版本`); }
+        else { inst.v = fallback; say(`${inst.client}：${why}，當場改跑 v${fallback}`); }
+      }
+    } else if (inst && a.type === 'close') {
+      const during = inst.phase === 'starting' ? '（啟動中被關，不算版本失敗）' : '';
+      if (s.lock === inst.id && inst.step !== 'cleanup') say(`下載中斷，暫存區殘留 v${inst.target}，鎖自動釋放`);
+      releaseLock(inst); inst.phase = 'closed';
+      say(`${inst.client} 關閉 server，整棵行程樹結束${during}`);
+    } else if (inst && a.type === 'update' && inst.phase === 'ready') {
+      const who = `${inst.client}（v${inst.v}）`;
+      const stop = t => { releaseLock(inst); s.partial = null; inst.step = 'check'; say(`${who}：${t}`); };
+      if (inst.step === 'check') {
+        if (s.offline) { say(`${who}：查不到更新，照常服務，之後再試`); return s; }
+        const latest = [...s.source].reverse().find(x => x.released);
+        if (!latest || latest.v <= newestFirst(s)[0]) say(`${who}：沒有更新的版本`);
+        else if (s.lock !== null) say(`${who}：別的實例正在更新，本實例跳過`);
+        else {
+          s.lock = inst.id; inst.target = latest.v; inst.step = 'download';
+          if (s.partial !== null) say(`清掉上次殘留的暫存 v${s.partial}`);
+          s.partial = latest.v; say(`${who}：取得鎖，開始下載 v${latest.v}`);
+        }
+      } else if (inst.step === 'download') {
+        if (s.offline) stop('下載途中斷線，放棄，下次重抓');
+        else { inst.step = 'verify'; say(`${who}：v${inst.target} 下載完`); }
+      } else if (inst.step === 'verify') {
+        if (s.source[inst.target - 1].kind === 'corrupt') stop(`v${inst.target} 雜湊不符，丟棄（下次檢查會再試）`);
+        else { inst.step = 'selfcheck'; say(`${who}：雜湊相符，已解壓到暫存區`); }
+      } else if (inst.step === 'selfcheck') {
+        const v = inst.target, kind = s.source[v - 1].kind;
+        const bad = kind === 'broken';
+        s.versions[v] = { kind, healthy: false, fails: 0, bad };
+        s.partial = null; inst.step = 'cleanup';
+        say(bad ? `${who}：v${v} 自我檢查失敗，標壞，使用者無感` : `${who}：v${v} 通過自我檢查，下次啟動生效`);
+      } else if (inst.step === 'cleanup') {
+        const healthy = newestFirst(s).filter(v => s.versions[v].healthy && !s.versions[v].bad);
+        const keepFrom = healthy[1] ?? healthy[0];
+        for (const v of newestFirst(s).filter(v => v < keepFrom && !s.versions[v].bad)) {
+          if (s.instances.some(i => running(i) && i.v === v)) say(`v${v} 使用中，這次不清`);
+          else { delete s.versions[v]; say(`清掉舊版 v${v}`); }
+        }
+        releaseLock(inst); inst.step = 'check'; say(`${who}：更新流程結束，釋放鎖`);
+      }
+    }
+    return s;
+  }
+  return { init, reduce, pick, running, KIND, STEPS };
+})();
+
+// ---- 頁面外殼（拋棄） ----
+const A = (label, action) => ({ label, action });
+const start = c => A(`${c} 啟動`, { type: 'start', client: c });
+const boot = (id, l) => A(l, { type: 'boot', id });
+const up = (id, l) => A(l, { type: 'update', id });
+const close = (id, l) => A(l, { type: 'close', id });
+const pub = (kind, l) => A(l, { type: 'publish', kind });
+const fullUpdate = (id) => [up(id, '檢查'), up(id, '下載完'), up(id, '驗雜湊、解壓'), up(id, '自我檢查、上架'), up(id, '清理')];
+
+const SCENARIOS = [
+  ['一般更新', '注意：本次工作階段仍是舊版，重開才換新版。', [pub('good', '發布 v2'), start('Claude Code'), boot(1, '載入完成'), ...fullUpdate(1), close(1, '使用者關閉'), start('Claude Code'), boot(2, '載入完成')]],
+  ['下載到一半被關', '注意：暫存殘留、鎖釋放，下次整包重抓。若使用者每次只開幾秒，永遠更新不完。', [pub('good', '發布 v2'), start('Claude Code'), boot(1, '載入完成'), up(1, '檢查'), close(1, '下載中關閉'), start('Claude Code'), boot(2, '載入完成'), ...fullUpdate(2)]],
+  ['兩個 client 同時', '注意：只有一個實例下載；之後新開的用新版，舊的繼續跑舊版。', [pub('good', '發布 v2'), start('Claude Code'), boot(1, 'Claude Code 載入完成'), start('VS Code'), boot(2, 'VS Code 載入完成'), up(1, 'Claude Code 檢查'), up(2, 'VS Code 檢查'), up(1, '下載完'), up(1, '驗雜湊、解壓'), up(1, '自我檢查、上架'), up(1, '清理'), start('Claude Code'), boot(3, '新開的載入完成')]],
+  ['壞包：缺相依', '注意：自我檢查擋下，使用者完全無感，也不會重抓同一版。', [pub('broken', '發布壞的 v2'), start('Claude Code'), boot(1, '載入完成'), ...fullUpdate(1), up(1, '再檢查一次')]],
+  ['壞包：啟動就當', '注意：當場退回 v1，使用者無感；第 2 次失敗後標壞。', [pub('crash', '發布會當的 v2'), start('Claude Code'), boot(1, '載入完成'), ...fullUpdate(1), close(1, '關閉'), start('Claude Code'), boot(2, '嘗試載入 v2'), boot(2, '退回版載入完成'), close(2, '關閉'), start('Claude Code'), boot(3, '再試 v2'), boot(3, '退回版載入完成'), close(3, '關閉'), start('Claude Code')]],
+  ['啟動中被關', '注意：好版本不會因為 client 提早關掉而被誤判。', [pub('good', '發布 v2'), start('Claude Code'), boot(1, '載入完成'), ...fullUpdate(1), start('VS Code'), close(2, '還沒就緒就關'), start('VS Code'), close(3, '又關'), start('VS Code'), boot(4, '載入完成')]],
+  ['撤回發布', '注意：撤回只擋還沒裝的電腦；裝過的要靠發新版修。這樣可以嗎？', [pub('good', '發布 v2'), start('Claude Code'), boot(1, '載入完成'), ...fullUpdate(1), A('撤回 v2', { type: 'withdraw' }), close(1, '關閉'), start('Claude Code'), boot(2, '載入完成')]],
+  ['斷線與損毀', '注意：任何更新失敗都不影響目前服務。損毀包每次檢查都會重抓。', [pub('corrupt', '發布損毀的 v2'), A('更新來源斷線', { type: 'offline' }), start('Claude Code'), boot(1, '載入完成'), up(1, '檢查'), A('恢復連線', { type: 'offline' }), up(1, '檢查'), up(1, '下載完'), up(1, '驗雜湊')]],
+];
+
+let state = Lifecycle.init(), sc = null, step = 0;
+const $ = id => document.getElementById(id);
+function btn(parent, label, fn, cls = '', disabled = false) {
+  const b = document.createElement('button'); b.textContent = label; b.onclick = fn; b.className = cls; b.disabled = disabled; parent.append(b);
+}
+function dispatch(a) { state = Lifecycle.reduce(state, a); render(); }
+function select(i) { sc = i; step = 0; state = Lifecycle.init(); render(); }
+
+function render() {
+  const tabs = $('tabs'); tabs.replaceChildren();
+  SCENARIOS.forEach(([n], i) => btn(tabs, n, () => select(i), i === sc ? 'on' : ''));
+  if (sc !== null) {
+    const [, desc, steps] = SCENARIOS[sc], box = $('scenario'); box.replaceChildren(desc, document.createElement('br'));
+    steps.forEach((x, i) => btn(box, `${i + 1}. ${x.label}`, () => { step++; dispatch(x.action); }, i === step ? 'on' : '', i !== step));
+    btn(box, '重來', () => select(sc));
+  }
+  const s = state, next = Lifecycle.pick(s);
+  const vrows = Object.entries(s.versions).reverse().map(([v, m]) =>
+    `<tr><td>v${v}</td><td>${m.bad ? '標壞' : m.healthy ? '健康' : '尚未啟動過'}${m.fails ? `（失敗 ${m.fails} 次）` : ''}</td><td>${+v === next ? '下次啟動用這版' : ''}</td></tr>`).join('');
+  const irows = s.instances.map(i =>
+    `<tr><td>#${i.id} ${i.client}</td><td>v${i.v}</td><td>${{ starting: '啟動中', ready: '服務中', closed: '已關閉', failed: '啟動失敗' }[i.phase]}</td><td>${s.lock === i.id ? '更新中：下一步 ' + Lifecycle.STEPS[i.step] : ''}</td></tr>`).join('');
+  $('state').innerHTML = `
+    <div class="box"><b>更新來源</b>${s.offline ? '（連不上）' : ''}：${s.source.map(x => `v${x.v} ${Lifecycle.KIND[x.kind]}${x.released ? '' : '（已撤回）'}`).join('；')}</div>
+    <div class="box"><b>使用者電腦：版本目錄</b><table>${vrows}</table>
+      暫存區：${s.partial === null ? '空' : 'v' + s.partial + ' 未完成'}　更新鎖：${s.lock === null ? '無人持有' : '#' + s.lock}</div>
+    <div class="box"><b>執行中的 server</b><table>${irows || '<tr><td class="muted">沒有</td></tr>'}</table></div>`;
+
+  const f = $('free'); f.replaceChildren();
+  const free = a => () => { sc = null; $('scenario').textContent = '自由操作中。選情境可重置。'; dispatch(a); };
+  for (const [k, n] of Object.entries(Lifecycle.KIND)) btn(f, `發布：${n}`, free({ type: 'publish', kind: k }));
+  btn(f, '撤回最新發布', free({ type: 'withdraw' }));
+  btn(f, s.offline ? '更新來源恢復' : '更新來源斷線', free({ type: 'offline' }));
+  f.append(document.createElement('br'));
+  for (const c of ['Claude Code', 'VS Code']) btn(f, start(c).label, free(start(c).action));
+  for (const i of s.instances.filter(Lifecycle.running)) {
+    f.append(document.createElement('br'), `#${i.id} ${i.client} v${i.v}　`);
+    if (i.phase === 'starting') btn(f, '嘗試完成載入', free({ type: 'boot', id: i.id }));
+    else btn(f, Lifecycle.STEPS[i.step], free({ type: 'update', id: i.id }));
+    btn(f, '關閉', free({ type: 'close', id: i.id }));
+  }
+  btn(f, '　全部重置', () => { sc = null; state = Lifecycle.init(); $('scenario').textContent = '已重置。'; render(); });
+  $('log').innerHTML = s.log.map(t => `<div>${t}</div>`).join('') || '<span class="muted">尚無事件</span>';
+}
+render();
+</script>
+</body>
+</html>
