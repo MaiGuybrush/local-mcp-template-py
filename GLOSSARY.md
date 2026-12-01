@@ -27,7 +27,7 @@ _Avoid_: 子專案, instance
 在自己的電腦上執行產出專案的人。
 
 **MCP client**:
-連接 MCP server 並呼叫其工具的程式，例如 VS Code、Claude Code。
+連接 MCP server 並呼叫其工具的程式，例如 Codex、Claude Code。
 
 **stdio 模式**:
 由 MCP client 啟動 server 行程，經 pipeline 通訊。
@@ -44,6 +44,10 @@ _Avoid_: 部署, 上版
 **撤回 (Withdraw)**:
 開發者讓某個已發布版本不再提供給尚未安裝它的電腦。已安裝的電腦不受影響。
 _Avoid_: 下架, 降版, 回滾
+
+**模版驗收 (Template Acceptance)**:
+模版維護者確認模版與核心套件可用的檢驗，以 scaffold 出的範例專案為受測樣本。不是開發者對自己產出專案做的檢驗。
+_Avoid_: 產出專案驗收
 
 **核心套件 (Core Package)**:
 產出專案共同相依的套件，提供啟動器、server 進入點、本機段更新行為與更新來源介面。
