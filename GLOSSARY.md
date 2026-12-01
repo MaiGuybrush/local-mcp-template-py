@@ -12,6 +12,10 @@ _Avoid_: 範本專案, boilerplate
 由模版產生一個新專案的動作。
 _Avoid_: 複製專案, fork
 
+**模版升級 (Template Update)**:
+開發者把模版後來的改版合併進既有產出專案的動作。只改原始碼，使用者的電腦要等下次發布。
+_Avoid_: 同步, 更新（指使用者電腦上的更新）
+
 **產出專案 (Generated Project)**:
 Scaffold 出來、由開發者接手開發的單一 MCP server 專案。
 _Avoid_: 子專案, instance
