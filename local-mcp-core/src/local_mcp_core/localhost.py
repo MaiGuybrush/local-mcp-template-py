@@ -1,13 +1,11 @@
-"""Keep HTTP mode to this machine, with one instance per port.
-
-No module-level `mcp` import, so importing this never depends on a prepared interpreter.
-"""
+"""Keep HTTP mode to this machine, with one instance per port."""
 
 import logging
 import re
 import socket
 import sys
 
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import PlainTextResponse
 
 HOST = "127.0.0.1"
@@ -37,8 +35,6 @@ def app(mcp):
     Stops web pages from reaching the server, DNS rebinding included. The SDK's own check is
     off: its port wildcard is a prefix match, which lets `localhost:1.evil.com` through.
     """
-    from mcp.server.transport_security import TransportSecuritySettings
-
     unchecked = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     inner = mcp.streamable_http_app(transport_security=unchecked)
 

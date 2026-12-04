@@ -65,6 +65,16 @@ def test_launcher_passes_http_through(install, tmp_path):
     assert (tmp_path / "stdout.txt").read_bytes() == b""
 
 
+def test_a_busy_http_port_reaches_the_caller_as_its_own_exit_code(install):
+    install.add_version("1.0.0")
+    with socket.socket() as occupant:
+        occupant.bind(("127.0.0.1", install.port))
+        occupant.listen()
+        process = install.popen("--http", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = process.communicate(timeout=20)
+    assert (process.returncode, out) == (10, b""), err
+
+
 @pytest.mark.parametrize("busy", [False, True], ids=["idle", "while-a-tool-runs"])
 def test_whole_chain_exits_within_300ms_of_stdin_eof(install, busy):
     install.add_version("1.0.0")
