@@ -1,7 +1,7 @@
 """The launcher: run the newest installed version, or the one before it if that one fails before
 it is ready. stdout belongs to MCP. Installed once and never updated: standard library only, one
-file. Frozen with it: the layout, `python.exe -m local_mcp_core <args>`, exit code
-PORT_BUSY_EXIT, `[core] ready_timeout_seconds` (default and override settings), and
+file. Frozen with it: the layout, `python.exe -m local_mcp_core <args>`, exit codes PORT_BUSY_EXIT
+and RESTART_EXIT, `[core] ready_timeout_seconds` (default and override settings), and
     versions\\<v>\\healthy  written by the server just before it serves: never rolled back after
     state\\failed\\<v>      one line per start that failed before that
     state\\bad\\<v>         written at the second failure: not run while another version can be
@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("LOCAL_MCP_HOME") or ROOT).resolve()
 PORT_BUSY_EXIT = 10  # localhost.PORT_BUSY_EXIT
+RESTART_EXIT = 11  # localhost.RESTART_EXIT
 # A client killing the whole process tree may take the server first: wait this long, so that it
 # takes the launcher too before anything is held against the version.
 KILL_GRACE = 0.2
@@ -115,13 +116,15 @@ def run(version, can_fall_back):
 
 
 def main():
-    available = versions()
-    if not available:
-        sys.exit(f"no installed version under {ROOT}; please run the installer again")
-    for version in available:
-        code, fall_back = run(version, can_fall_back=version != available[-1])
-        if not fall_back:
-            break
+    code = RESTART_EXIT
+    while code == RESTART_EXIT:  # HTTP mode, idle, a newer version in place: pick again
+        available = versions()
+        if not available:
+            sys.exit(f"no installed version under {ROOT}; please run the installer again")
+        for version in available:
+            code, fall_back = run(version, can_fall_back=version != available[-1])
+            if not fall_back:
+                break
     sys.exit(code)
 
 

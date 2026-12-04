@@ -12,6 +12,8 @@ HOST = "127.0.0.1"
 # HTTP mode could not take its port, normally because another instance has it. Not a fault of
 # this version: the launcher must not roll back on it.
 PORT_BUSY_EXIT = 10
+# An idle server leaving for a newer version: the launcher picks again and starts it.
+RESTART_EXIT = 11
 
 log = logging.getLogger(__name__)
 

@@ -4,15 +4,18 @@ import contextlib
 import hashlib
 import msvcrt
 import shutil
+import socket
 import subprocess
 import time
 import zipfile
 from pathlib import Path
 
+import anyio
 import pytest
 from conftest import USER_ENV
+from mcp import Client
 
-from local_mcp_core.install import in_use
+from local_mcp_core.install import in_use, rename_when_free
 
 OWN = ("pyproject.toml", "config.default.toml")  # what differs between published versions
 
@@ -45,7 +48,7 @@ class Source:
             f"[update_source]\nfake_directory = '{directory or self.directory}'"
         )
 
-    def publish(self, version, register="register", config=None, extra=None, sha256=None):
+    def publish(self, version, register="register", config=None, extra=None, sha256=None, port=0):
         """A version package and its `.sha256`. `config` replaces the lines of `[core]`."""
         package = self.directory / f"blackbox-mcp-{version}-win-amd64.zip"
         partial = package.with_suffix(".tmp")
@@ -56,7 +59,7 @@ class Source:
             zipped.writestr("pyproject.toml", pyproject)
             zipped.writestr(
                 "config.default.toml",
-                f"[core]\nhttp_port = 0\n{self.settings() if config is None else config}\n",
+                f"[core]\nhttp_port = {port}\n{self.settings() if config is None else config}\n",
             )
             for name, content in (extra or {}).items():
                 zipped.writestr(name, content)
@@ -339,3 +342,97 @@ async def test_an_old_launcher_runs_and_updates_packages_of_this_core(install, s
     install.add_version("1.2.0", register="register_crash")
     assert await served_version(install) == "1.1.0"
     assert install.failures("1.2.0") == 1
+
+
+def listening(install, process):
+    """Wait until the HTTP server, whichever version that is by now, takes connections."""
+
+    def connects():
+        assert process.poll() is None, "the launcher must keep running"
+        with contextlib.suppress(OSError):
+            socket.create_connection(("127.0.0.1", install.port), timeout=1).close()
+            return True
+
+    wait_until(connects)
+
+
+def start_http(install):
+    process = install.popen("--http", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    listening(install, process)
+    return process
+
+
+def url(install):
+    return f"http://127.0.0.1:{install.port}/mcp"
+
+
+async def http_version(install):
+    async with Client(url(install)) as client:
+        return client.server_info.version
+
+
+def prepare(install, version, **options):
+    """A version for the same port, complete but not in place yet: call the result to put it
+    there, as another instance's updater does."""
+    port = install.port
+    target = install.add_version(version, **options)
+    (target / "config.default.toml").write_text(f"[core]\nhttp_port = {port}\n", "utf-8")
+    install.port = port
+    partial = rename_when_free(target, target.with_name(f"{version}.partial"))
+    return lambda: rename_when_free(partial, target)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_an_idle_http_server_restarts_into_the_new_version(install, source, mode):
+    install.add_version("1.0.0", core=f"http_idle_restart_seconds = 2\n{source.settings()}")
+    process = start_http(install)
+    source.publish("1.1.0", port=install.port)
+    # A client that stays connected, with its long-lived stream open, is not a busy one.
+    with contextlib.suppress(Exception):  # the restart cuts it off
+        async with Client(url(install), mode=mode) as client:
+            stream = contextlib.nullcontext()
+            if mode != "legacy":
+                stream = client.listen(tools_list_changed=True)
+            async with stream:
+                await anyio.to_thread.run_sync(wait_until, lambda: install.healthy("1.1.0"))
+    listening(install, process)  # the same launcher, the same port
+    assert await http_version(install) == "1.1.0"
+
+
+@pytest.mark.anyio
+async def test_http_restarts_only_after_the_idle_time_without_requests(install):
+    install.add_version("1.0.0", core="http_idle_restart_seconds = 3")
+    activate = prepare(install, "1.1.0")
+    process = start_http(install)
+    finished = []
+
+    async with Client(url(install)) as client:
+
+        async def call():  # takes 10 s
+            assert not (await client.call_tool("slow", {})).is_error
+            finished.append(time.monotonic())
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(call)
+            await anyio.sleep(1)
+            activate()
+    assert not install.healthy("1.1.0")
+    wait_until(lambda: install.healthy("1.1.0"))
+    assert time.monotonic() - finished[0] >= 3
+    listening(install, process)
+    assert await http_version(install) == "1.1.0"
+
+
+def test_a_new_version_failing_after_the_idle_restart_is_rolled_back(install):
+    install.add_version("1.0.0", core="http_idle_restart_seconds = 2")
+    activate = prepare(install, "1.1.0", register="register_crash")
+    process = start_http(install)
+    activate()
+    wait_until(lambda: install.bad("1.1.0"))  # tried twice, an idle time apart
+    listening(install, process)
+    assert anyio.run(http_version, install) == "1.0.0"
+    time.sleep(5)  # marked bad: no restart for it any more
+    assert install.failures("1.1.0") == 2
+    assert logged(install).count("restarting") == 2
+    assert anyio.run(http_version, install) == "1.0.0"

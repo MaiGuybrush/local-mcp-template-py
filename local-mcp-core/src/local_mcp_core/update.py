@@ -2,7 +2,7 @@
 
 A check: take the lock, tidy up, ask the update source, download, verify the SHA-256, unpack to
 `versions\\<v>.partial`, let that version check itself and query the source, and rename it into
-place. The launcher picks it up at the next start.
+place. The launcher picks it up at the next start, which an idle HTTP server brings about itself.
 
 The process can vanish at any moment (stdin EOF ends in `os._exit`), so nothing here relies on
 being finished: whatever is left over is removed at the next check.
@@ -26,7 +26,8 @@ import zipfile
 from pathlib import Path
 
 from . import config, logs
-from .install import SELF_CHECK_TIMEOUT, installed, number, rename_when_free
+from .install import SELF_CHECK_TIMEOUT, installed, number, rename_when_free, usable
+from .server import idle_seconds
 from .update_source import UpdateSource, UpdateSourceError, load
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,31 @@ def start() -> None:
     """Begin checking for updates. Call once ready; only an installed server has anything to do."""
     if version_dir := config.installed_version_dir():
         threading.Thread(target=_run, args=(version_dir,), name="update", daemon=True).start()
+
+
+def restart_when_idle(server) -> threading.Event:
+    """HTTP mode: tell `server` (uvicorn's) to exit once a newer version is in place and no
+    request has been in progress for a while. The returned event is set if that is why."""
+    restart = threading.Event()
+    if version_dir := config.installed_version_dir():
+        args = (version_dir, server, restart)
+        threading.Thread(target=_watch, args=args, name="restart", daemon=True).start()
+    return restart
+
+
+def _watch(version_dir: Path, server, restart: threading.Event) -> None:
+    root = version_dir.parent.parent
+    state = config.home_dir(version_dir) / "state"
+    while True:
+        time.sleep(1)
+        if idle_seconds() >= config.current()["core"]["http_idle_restart_seconds"]:
+            # Read from disk: another instance may have downloaded it.
+            newest = usable(root, state)[0].name
+            if number(newest) > number(version_dir.name):
+                break
+    log.info("version %s is ready and the server is idle: restarting", newest)
+    restart.set()
+    server.should_exit = True
 
 
 def _project(version_dir: Path) -> dict:
