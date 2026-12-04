@@ -1,0 +1,175 @@
+# 開發說明
+
+跑、測試、新增 tool、發布見 [README](../README.md)。
+
+## 前置工具
+
+uv 的安裝方式見 uv 官方文件（docs.astral.sh/uv）。`uv` 要在 PowerShell 與 Git Bash 的 `PATH` 上。
+
+## 目錄
+
+```
+pyproject.toml            版本號（唯一來源）、相依、[tool.local-mcp]
+uv.lock                   發布時安裝的相依版本（唯一來源），要 commit
+.python-version           Python 3.12
+config.default.toml       預設設定
+upload_dist.sh            發布腳本
+upload_dist.local.env     本機發布設定，自己建立，不 commit
+.copier-answers.yml       scaffold 的回答，模版升級用，不要手改
+src/{{ package_name }}/tools/       tool；__init__.py 的 register(mcp) 是唯一註冊點
+tests/                    test_hello.py、test_smoke.py
+.dev/                     從原始碼執行時的本機目錄，不 commit
+dist/                     發布產物，不 commit
+```
+
+新增相依套件用 `uv add <套件>`。版本包帶 embeddable Python 與預裝套件，使用者電腦不跑 `pip`；系統層驅動不會一起裝，大型 ML / GPU 套件不保證可用。
+
+## `.dev\` 與 `LOCAL_MCP_HOME`
+
+程式讀寫的 `config\`、`data\`、`logs\` 放在一個 home 目錄下：
+
+| 情況 | home |
+|---|---|
+| 設了環境變數 `LOCAL_MCP_HOME` | 該目錄 |
+| 從原始碼執行 | 專案內 `.dev\` |
+| 使用者電腦（已安裝） | `%LOCALAPPDATA%\{{ department_folder }}\{{ project_name }}\` |
+
+從原始碼執行時，預設設定直接讀專案的 `config.default.toml`，覆寫值放 `.dev\config\config.toml`。用乾淨的環境試跑：
+
+```powershell
+$env:LOCAL_MCP_HOME = "$env:TEMP\{{ project_name }}-dev"
+uv run local-mcp --http
+```
+
+除錯：看 `.dev\logs\`（每個行程一個檔）；要互動試 tool 可用 MCP Inspector（選用）。
+
+## 設定：`settings()`
+
+預設設定 `config.default.toml` 隨版本交付，分 `[core]`、`[update_source]`、`[app]` 三段。你的 tool 的設定放 `[app]`：
+
+```toml
+[app]
+greeting = "Hello"
+```
+
+```python
+from local_mcp_core import settings
+
+settings()["greeting"]
+```
+
+`settings()` 回傳唯讀、已合併使用者覆寫值的 `[app]`。
+
+- 使用者覆寫值在 `<home>\config\config.toml`，逐 key 覆蓋，list 整個取代。沒有環境變數覆寫。
+- 覆寫值打錯不會擋啟動：整檔解析失敗就忽略整檔；型別與預設不同、或預設設定沒有的 key 會忽略；都記 WARNING。所以**要讓使用者能覆寫的 key，一定要寫在 `config.default.toml`**。
+- 只檢查型別。值的範圍請在 tool 裡自己檢查。
+- 程式永遠不寫 `config\`。要改所有人的設定，改 `config.default.toml` 後發新版。
+
+`[core]` 的 key 與預設值見 `config.default.toml` 的註解：
+
+- `http_port`：HTTP 模式的埠。
+- `ready_timeout_seconds`（15）：新版超過這個秒數沒就緒就改跑前一版。
+- `update_check_interval_seconds`（14400）：檢查更新的間隔。
+- `http_idle_restart_seconds`（600）：HTTP 模式下載好新版後，連續這麼久沒有進行中的請求就重啟換版。**重啟後 MCP client 可能需要手動重新連線一次。**
+- `log_level`、`log_max_bytes`、`log_backup_count`、`log_retention_days`、`log_total_max_bytes`。
+
+## 資料：`data_dir()`
+
+```python
+from local_mcp_core import data_dir
+
+path = data_dir() / "cache.json"
+```
+
+回傳 `Path`（`<home>\data\`）。更新、重裝與預設的解除安裝都保留它。
+
+- 只在 tool 執行時呼叫。就緒前（匯入模組、`register`、安裝與更新時的自我檢查）呼叫會擲錯，也不得用其他方式寫入資料。
+- stdio 模式同時有多個實例是常態，寫檔要能承受並行。
+- MCP client 關閉時行程會立刻結束：執行中的 tool 會被中斷，`atexit` 不會跑。寫檔先寫暫存檔再改名。
+- 在測試裡用到 `data_dir()` 時，用 `monkeypatch.setenv("LOCAL_MCP_HOME", str(tmp_path))` 隔開。
+
+## 資料與設定的相容規則
+
+新版啟動失敗時使用者電腦會退回前一版，兩版共用同一份 `config\` 與 `data\`。沒有 migration。
+
+- **資料**：格式要讓前一版仍可讀寫。不相容的格式用**新檔名**，舊檔保留。
+- **設定**：key 只增不改義。要改名就發新 key，一段時間內兩個都讀。
+
+## 模版升級（`copier update`）
+
+模版改版不會自動進來，想要時主動做。在已 commit 乾淨的專案目錄：
+
+```powershell
+uvx copier update --defaults
+uv sync
+uv run pytest
+```
+
+解掉衝突後 commit。本文件、README 與使用者文件也會一起更新，你改過的段落以一般 git 衝突處理。模版升級只改原始碼，使用者電腦要等下次發布。
+
+只要核心套件的修正時，也可以只改 `pyproject.toml` `[tool.uv.sources]` 裡 `local-mcp-core` 的 `tag`（`core-v<版本>`），再 `uv sync`、`uv run pytest`、發布。啟動器不會自動更新；使用者重裝安裝包才換新。
+
+## 內部套件
+
+自動更新與上傳指令在內部套件 `mcp-update-appmanager`。沒裝它的專案不會自動更新，`upload_dist.sh` 會在組任何東西之前停下。
+
+### 位址
+
+scaffold 時的「內部套件 git 位址」，格式 `<git URL>@<版本 tag>`：
+
+```
+https://<內部 git 主機>/<repo>.git@<版本 tag>
+```
+
+真值與最新版本 tag 向模版維護者索取，或看內部套件 repo 的 README。公開 repo 與公開文件不寫真值。
+
+- 常用值可寫在 copier 使用者層設定 `%LOCALAPPDATA%\copier\settings.yml`，之後 scaffold 自動帶入：
+
+  ```yaml
+  defaults:
+    internal_package_url: https://<內部 git 主機>/<repo>.git@<版本 tag>
+  ```
+
+- 事後加上或換版（工作目錄要先 commit 乾淨；同時會做模版升級）：
+
+  ```powershell
+  uvx copier update --defaults -d internal_package_url=https://<內部 git 主機>/<repo>.git@<版本 tag>
+  uv sync
+  ```
+
+  上傳服務主機位址同樣用 `-d upload_host=<主機>`；留空用內部套件內建值。
+
+### `[update_source]`
+
+兩個 key 都可省略，需要時加在 `config.default.toml`：
+
+```toml
+[update_source]
+api_key = "<唯讀 key>"                 # 查詢與下載時帶上
+base_urls = ["http://<host>/<path>"]  # 取代內部套件的廠區對照表
+```
+
+- 使用者無法覆寫 `[update_source]`，改值要發新版；新版是經舊位址送到使用者電腦的，**舊位址要保留到所有電腦更新完**。
+- 這些值會進 git、版本包與安裝包，拿到檔案的人都看得到。只放唯讀 key，**寫入 key 只放 `upload_dist.local.env`**。
+
+## 發布前試裝
+
+建議每次發布前在自己電腦裝一次安裝包並試呼叫 tool，測試抓不到打包問題。不需要內部套件，也不上傳：
+
+```powershell
+uv run python -m local_mcp_core.build . dist/versions --installer dist
+```
+
+解壓 `dist\{{ project_name }}-<版本>-installer.zip`，依 [使用者文件](USER_GUIDE.md) 安裝與註冊。安裝包版本不高於已安裝的最高版時不會換上新內容，同版本重試前先解除安裝。
+
+## 排查
+
+請使用者傳 `%LOCALAPPDATA%\{{ department_folder }}\{{ project_name }}\logs\` 裡的檔案：
+
+- `<日期時間>-<PID>.log`：版本、模式、啟停、更新事件、tool 名稱與耗時、traceback。不記參數與回傳值。
+- `<日期時間>-<PID>-launcher.log`：啟動器的退版紀錄。
+- `install-<日期時間>-<PID>.log`：安裝紀錄。
+
+需要更多細節時請使用者在覆寫值設 `[core] log_level = "DEBUG"`。你自己的 log 用 `logging`，不要記密碼或 key。
+
+新版沒就緒就改跑前一版，累計兩次失敗在該電腦標壞（`state\bad\<版本>`）；更新時自我檢查失敗也標壞。標壞的版本不再下載，修好後發**更高版號**。啟動器本身有問題時，請使用者重裝安裝包。

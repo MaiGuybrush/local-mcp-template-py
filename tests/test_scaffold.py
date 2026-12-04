@@ -168,6 +168,34 @@ def test_generated_project_with_the_internal_package(template, internal_package)
     run(UV, "run", "python", "-c", "import mcp_update_appmanager", cwd=project)
 
 
+DOCS = ("README.md", "docs/DEVELOPING.md", "docs/USER_GUIDE.md")
+
+
+def test_generated_project_comes_with_its_docs(template):
+    project, _ = scaffold(template)
+
+    texts = {name: (project / name).read_text("utf-8") for name in DOCS}
+    for name, text in texts.items():
+        assert not re.search(r"\{\{|\{%", text), name
+    guide = texts["docs/USER_GUIDE.md"]
+    assert r"%LOCALAPPDATA%\CIM-MCP\my-tools" in guide
+    assert f"http://127.0.0.1:{port_of(project)}/mcp" in guide
+
+
+def test_copier_update_adds_the_internal_package_later(template, internal_package):
+    # The way docs/DEVELOPING.md gives for a project scaffolded without it.
+    project, _ = scaffold(template)
+    run("git", "init", "-q", cwd=project)
+    commit(project, "scaffold")
+
+    copier("update", "--defaults", "-d", f"internal_package_url={internal_package}", cwd=project)
+
+    pyproject = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
+    assert "mcp-update-appmanager" in pyproject["project"]["dependencies"]
+    assert pyproject["tool"]["uv"]["sources"]["mcp-update-appmanager"]["tag"] == "v1.0.0"
+    assert answers_of(project)["internal_package_url"] == internal_package
+
+
 def answers_of(project: Path) -> dict[str, str]:
     lines = (project / ".copier-answers.yml").read_text("utf-8").splitlines()
     return dict(line.split(": ", 1) for line in lines if not line.startswith("#"))
@@ -198,7 +226,9 @@ def test_asks_seven_questions_and_presets_no_host_address(template):
         url
         for path in project.rglob("*")
         if path.is_file() and path.name != ".copier-answers.yml"
-        for url in re.findall(r"""[a-z+]+://[^\s"']+""", path.read_text("utf-8"))
+        for url in re.findall(r"""[a-z+]+://[^\s"'`]+""", path.read_text("utf-8"))
+        # The docs show this computer's own address and `<placeholders>`.
+        if not re.match(r"[a-z+]+://(127\.0\.0\.1|<)", url)
     ]
     assert urls == [template.as_uri()]  # the core package, rewritten by the fixture
     message = result.stdout + result.stderr
@@ -264,6 +294,9 @@ def test_copier_update_merges_a_template_change(template):
     (template / "copier.yml").write_text(
         questions.replace(current, "default: core-v9.0.0"), "utf-8"
     )
+    for name in DOCS:
+        source = template / "template" / f"{name}.jinja"
+        source.write_text(source.read_text("utf-8") + "\nNew in the docs.\n", "utf-8")
     commit(template, "release")
     run("git", "tag", "-a", "v0.0.2", "-m", "v0.0.2", cwd=template)
     run("git", "tag", "core-v9.0.0", cwd=template)
@@ -277,6 +310,8 @@ def test_copier_update_merges_a_template_change(template):
     assert pyproject["tool"]["uv"]["sources"]["local-mcp-core"]["tag"] == "core-v9.0.0"
     assert pyproject["dependency-groups"]["dev"] == ["pytest>=8", "ruff", "mypy"]
     assert port_of(project) == port
+    for name in DOCS:
+        assert "New in the docs." in (project / name).read_text("utf-8"), name
     # The template tag is recorded, not the core tag sitting on the same commit.
     assert answers_of(project)["_commit"] == "v0.0.2"
 
