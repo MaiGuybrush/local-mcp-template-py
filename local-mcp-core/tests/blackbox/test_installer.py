@@ -42,6 +42,7 @@ def make_package(built, tmp_path_factory):
             shutil.rmtree(package / "__pycache__")
             with (package / "__init__.py").open("a", encoding="utf-8") as tools:
                 tools.write("\nraise RuntimeError('broken on purpose')\n")
+        (version_dir / "healthy").touch()  # as after a trial run: must not be packaged
         archive = build_installer(version_dir, tmp / "share")
         assert archive.name == f"blackbox-mcp-{version}-installer.zip"
         shutil.unpack_archive(archive, tmp / "unzipped")

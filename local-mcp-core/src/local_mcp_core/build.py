@@ -137,7 +137,12 @@ def build_installer(version_dir: Path, destination: Path) -> Path:
         # CRLF however this file was checked out: cmd misreads LF batch files.
         (package / "install.cmd").write_bytes(INSTALL_CMD.replace("\n", "\r\n").encode("utf-8"))
         # The version stays zipped: unzipping thousands of files with Explorer takes minutes.
-        shutil.make_archive(str(package / "version"), "zip", version_dir)
+        # Without the health marker a version dir gets once it has been run: shipped, it would
+        # stop the launcher from ever rolling that version back.
+        with zipfile.ZipFile(package / "version.zip", "w", zipfile.ZIP_DEFLATED) as zipped:
+            for path in sorted(version_dir.rglob("*")):
+                if path != version_dir / "healthy":
+                    zipped.write(path, path.relative_to(version_dir))
         archive = shutil.make_archive(str(Path(tmp) / "installer"), "zip", package)
         # Nobody picking the file up from a shared folder may ever see half of it.
         partial = target.with_name(target.name + ".partial")
