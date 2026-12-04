@@ -120,6 +120,25 @@ async def test_update_source_cannot_be_overridden(app, caplog):
     assert ["update_source" in message for message in warnings(caplog)] == [True]
 
 
+# Every numeric `[core]` key, so that a new one cannot be added without a range.
+NUMBERS = ["http_port"]
+NUMBERS += [key for key, value in config.CORE_DEFAULTS["core"].items() if type(value) is int]
+
+
+@pytest.mark.parametrize("value", [-1, 10**400], ids=["negative", "huge"])
+def test_core_numbers_out_of_range_fall_back_to_the_default(app, caplog, value):
+    testing.client()
+    defaults = config.current()["core"]
+    override(app / ".dev", "[core]\n" + "".join(f"{key} = {value}\n" for key in NUMBERS))
+
+    testing.client()
+
+    assert config.current()["core"] == defaults
+    messages = " | ".join(warnings(caplog))
+    for key in NUMBERS:
+        assert f"core.{key} ignored: out of range" in messages
+
+
 def test_broken_default_settings_still_fail(app):
     (app / "config.default.toml").write_text("[app\n", encoding="utf-8")
 

@@ -1,10 +1,8 @@
 """The `local-mcp` entry point, run as a subprocess."""
 
 import json
-import socket
 import subprocess
 import sys
-import time
 
 import anyio
 import pytest
@@ -35,7 +33,7 @@ async def test_stdio_serves_hello(project, mode):
 
 
 @pytest.mark.parametrize("args", [[], ["--stdio"]])
-def test_stdout_carries_only_mcp_messages(project, args):
+def test_stdout_carries_only_mcp_messages(project, initialize, args):
     def request(id, method, **params):
         return json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 
@@ -47,15 +45,8 @@ def test_stdout_carries_only_mcp_messages(project, args):
         encoding="utf-8",
     )
     try:
-        initialize = request(
-            1,
-            "initialize",
-            protocolVersion="2025-11-25",
-            capabilities={},
-            clientInfo={"name": "raw", "version": "0"},
-        )
         initialized = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        process.stdin.write(f"{initialize}\n{initialized}\n")
+        process.stdin.write(f"{json.dumps(initialize)}\n{initialized}\n")
         process.stdin.write(request(2, "tools/call", name="hello", arguments={}) + "\n")
         process.stdin.flush()
         replies = [process.stdout.readline(), process.stdout.readline()]
@@ -74,19 +65,7 @@ def test_stdout_carries_only_mcp_messages(project, args):
         assert noise in errors
 
 
-def wait_for_port(port, process):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        assert process.poll() is None, "server exited before listening"
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            return
-        except OSError:
-            time.sleep(0.05)
-    pytest.fail("server did not listen in time")
-
-
-def test_http_serves_hello_to_both_eras_on_configured_port(project, port, tmp_path):
+def test_http_serves_hello_to_both_eras_on_configured_port(project, port, tmp_path, wait_for_port):
     out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
     with out.open("wb") as stdout, err.open("wb") as stderr:
         process = subprocess.Popen(COMMAND + ["--http"], stdout=stdout, stderr=stderr)

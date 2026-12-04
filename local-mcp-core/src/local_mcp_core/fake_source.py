@@ -13,10 +13,10 @@ Failures to simulate:
 import re
 from pathlib import Path
 
-from .install import number
+from .install import VERSION, version_key
 from .update_source import DownloadInfo, PermanentError, TransientError
 
-PACKAGE_NAME = re.compile(r"-(\d+(?:\.\d+)*)-win-amd64\.zip$")
+PACKAGE_NAME = re.compile(rf"-({VERSION})-win-amd64\.zip$")
 
 
 class FakeSource:
@@ -33,8 +33,9 @@ class FakeSource:
         return {name[1]: path for path in found if (name := PACKAGE_NAME.search(path.name))}
 
     def latest_candidate(self, current_version: str) -> str | None:
-        newer = [v for v in self._packages() if number(v) > number(current_version)]
-        return max(newer, key=number, default=None)
+        current = version_key(current_version)
+        newer = [v for v in self._packages() if version_key(v) > current]
+        return max(newer, key=version_key, default=None)
 
     def download_info(self, version: str) -> DownloadInfo:
         if not (package := self._packages().get(version)):

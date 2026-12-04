@@ -355,6 +355,7 @@ def test_upload_dist_builds_and_uploads(template, internal_package, tmp_path):
     for name in [*older, other]:
         (shared / name).write_bytes(b"old")
     local_settings(project, f"INSTALLER_DIR='{shared}'", "MCP_UPLOAD_KEY='write-key'")
+    run(UV, "lock", cwd=project)  # uv.lock is committed: the script never writes it
 
     result = upload_dist(project)
 
@@ -403,6 +404,20 @@ def test_upload_dist_says_what_is_missing(template, tmp_path):
     assert "set INSTALLER_DIR" in result.stderr
 
     local_settings(project, f"INSTALLER_DIR='{tmp_path / 'shared'}'")
+    # The version raised after the last `uv lock`: stop, rather than release what nobody saw.
+    run(UV, "lock", cwd=project)
+    manifest = project / "pyproject.toml"
+    text = manifest.read_text("utf-8")
+    manifest.write_text(text.replace('version = "0.1.0"', 'version = "0.2.0"'), "utf-8")
+    lock = (project / "uv.lock").read_bytes()
+
+    result = upload_dist(project)
+
+    assert result.returncode != 0
+    assert "uv.lock is out of date" in result.stderr
+    assert (project / "uv.lock").read_bytes() == lock
+    assert not (project / "dist").exists()
+    run(UV, "lock", cwd=project)
 
     result = upload_dist(project)
 

@@ -19,14 +19,14 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .install import number
+from .install import VERSION, version_key
 
-# The last 3.12 that python.org published Windows binaries for. The hash matches the digest in
-# the release's .sigstore bundle.
-PYTHON_VERSION = "3.12.10"
-EMBED_NAME = f"python-{PYTHON_VERSION}-embed-amd64.zip"
-EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/{EMBED_NAME}"
-EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+# The embeddable Python by major.minor: the patch version to ship and the SHA-256 of its zip.
+# 3.12.10 is the last 3.12 that python.org published Windows binaries for. The hash matches the
+# digest in the release's .sigstore bundle.
+PYTHONS = {
+    "3.12": ("3.12.10", "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"),
+}
 
 
 # The installer package's entry point.
@@ -41,16 +41,30 @@ exit /b %code%
 """
 
 
-def embeddable_zip() -> Path:
-    """The official embeddable Python, downloaded once and verified on every use."""
+def _python(directory: Path) -> str:
+    """The major.minor that the pyproject.toml in `directory` requires, if it can be packaged."""
+    pyproject = tomllib.loads((Path(directory) / "pyproject.toml").read_text(encoding="utf-8"))
+    requires = pyproject["project"].get("requires-python", "")
+    match = re.fullmatch(r"\s*==\s*(\d+\.\d+)\.\*\s*", requires)
+    if not match or match[1] not in PYTHONS:
+        known = " or ".join(f"=={minor}.*" for minor in PYTHONS)
+        raise ValueError(f"cannot package requires-python {requires!r}: it must be {known}")
+    return match[1]
+
+
+def embeddable_zip(project_dir: Path) -> Path:
+    """The official embeddable Python for that project, downloaded once, verified on every use."""
+    version, sha256 = PYTHONS[_python(project_dir)]
+    name = f"python-{version}-embed-amd64.zip"
+    url = f"https://www.python.org/ftp/python/{version}/{name}"
     cache = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "local-mcp-core" / "cache"
-    path = cache / EMBED_NAME
-    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == EMBED_SHA256:
+    path = cache / name
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
         return path
-    with urllib.request.urlopen(EMBED_URL, timeout=300) as response:
+    with urllib.request.urlopen(url, timeout=300) as response:
         data = response.read()
-    if hashlib.sha256(data).hexdigest() != EMBED_SHA256:
-        raise ValueError(f"SHA-256 mismatch for {EMBED_URL}")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError(f"SHA-256 mismatch for {url}")
     cache.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(f".{os.getpid()}.partial")
     partial.write_bytes(data)
@@ -58,8 +72,8 @@ def embeddable_zip() -> Path:
     return path
 
 
-def _extract_python(destination: Path) -> None:
-    with zipfile.ZipFile(embeddable_zip()) as archive:
+def _extract_python(project_dir: Path, destination: Path) -> None:
+    with zipfile.ZipFile(embeddable_zip(project_dir)) as archive:
         archive.extractall(destination)
 
 
@@ -69,9 +83,12 @@ def _uv(project_dir: Path, *args) -> None:
     subprocess.run(command, cwd=project_dir, check=True, stdout=sys.stderr)
 
 
-def build_launcher(destination: Path) -> None:
-    """Fill `launcher\\`: its own copy of the embeddable Python, plus launcher.py."""
-    _extract_python(destination)
+def build_launcher(project_dir: Path, destination: Path) -> None:
+    """Fill `launcher\\`: its own copy of the project's embeddable Python, plus launcher.py.
+
+    `project_dir` is any directory with the project's pyproject.toml, a version directory too.
+    """
+    _extract_python(project_dir, destination)
     shutil.copy(Path(__file__).with_name("launcher.py"), destination)
 
 
@@ -81,20 +98,23 @@ def build_version(project_dir: Path, versions_dir: Path) -> Path:
     pyproject = tomllib.loads((project_dir / "pyproject.toml").read_text(encoding="utf-8"))
     version = pyproject["project"]["version"]
     # The launcher orders versions with the standard library only, so: dotted numbers.
-    if not re.fullmatch(r"\d+(\.\d+)*", version):
+    if not re.fullmatch(VERSION, version):
         raise ValueError(f"project.version must be dotted numbers such as 1.2.3, got {version!r}")
+
+    minor = _python(project_dir)
 
     versions_dir = Path(versions_dir).resolve()
     target = versions_dir / version
     staging = versions_dir / f"{version}.partial"  # not a version number: never launched
     shutil.rmtree(staging, ignore_errors=True)
     runtime = staging / "runtime"
-    _extract_python(runtime)
+    _extract_python(project_dir, runtime)
     # No `import site`: it would also load the user's own %APPDATA% site-packages.
-    (runtime / "python312._pth").write_text("python312.zip\n.\nLib\\site-packages\n")
+    name = "python" + minor.replace(".", "")
+    (runtime / f"{name}._pth").write_text(f"{name}.zip\n.\nLib\\site-packages\n")
     site_packages = runtime / "Lib" / "site-packages"
 
-    install = ["pip", "install", "--python-version", "3.12"]
+    install = ["pip", "install", "--python-version", minor]
     install += ["--python-platform", "x86_64-pc-windows-msvc", "--target", site_packages]
     with tempfile.TemporaryDirectory() as tmp:
         requirements = Path(tmp) / "requirements.txt"
@@ -161,9 +181,11 @@ def prune_installers(installer: Path, keep: int) -> None:
     `installer`, the one just built, always stays.
     """
     name = installer.name.removesuffix("-installer.zip").rsplit("-", 1)[0]
-    pattern = re.compile(re.escape(name) + r"-(\d+(?:\.\d+)*)-installer\.zip")
+    pattern = re.compile(re.escape(name) + rf"-({VERSION})-installer\.zip")
     found = [
-        (number(m[1]), p) for p in installer.parent.iterdir() if (m := pattern.fullmatch(p.name))
+        (version_key(m[1]), path)
+        for path in installer.parent.iterdir()
+        if (m := pattern.fullmatch(path.name))
     ]
     for _, path in sorted(found, reverse=True)[keep:]:
         if path.name != installer.name:
@@ -184,7 +206,7 @@ def build_installer(version_dir: Path, destination: Path) -> Path:
     target = destination / f"{_stem(version_dir)}-installer.zip"
     with tempfile.TemporaryDirectory() as tmp:
         package = Path(tmp) / "package"
-        build_launcher(package / "launcher")
+        build_launcher(version_dir, package / "launcher")
         shutil.copy(Path(__file__).with_name("install.py"), package)
         # CRLF however this file was checked out: cmd misreads LF batch files.
         (package / "install.cmd").write_bytes(INSTALL_CMD.replace("\n", "\r\n").encode("utf-8"))

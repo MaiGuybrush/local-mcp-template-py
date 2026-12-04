@@ -24,7 +24,9 @@ fi
 key="${MCP_UPLOAD_KEY:-}"
 unset MCP_UPLOAD_KEY # only the upload command gets it
 
-uv sync
+# --locked: what is released is what the committed uv.lock says, never silently rewritten.
+uv sync --locked || fail "cannot install what uv.lock says (see above). If uv.lock is out of date,
+run \`uv lock\`, check the change and commit it. Nothing was built."
 uv run python -c "import mcp_update_appmanager.upload" || fail "cannot upload: the internal package mcp-update-appmanager is not installed.
 Scaffold answer internal_package_url adds it; for this project, add it to pyproject.toml
 (dependencies and [tool.uv.sources]). Nothing was built."

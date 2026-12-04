@@ -44,7 +44,10 @@ uv run --directory local-mcp-core pytest
 
 發版：
 
-- 核心套件每次發版，同一次模版發版要更新 `copier.yml` 的 `core_tag`。
+- 核心套件每次發版前**必須**跑完整更新循環測試並通過：`uv run --directory local-mcp-core pytest tests/blackbox/test_update.py`。
+- 核心套件每次發版，在 [local-mcp-core/CHANGELOG.md](local-mcp-core/CHANGELOG.md) 加一節。
+- 核心套件每次發版，同一次模版發版要更新 `copier.yml` 的 `core_tag`，並在 [CHANGELOG.md](CHANGELOG.md) 加一節。
+- 核心套件的 embeddable Python 版本表在 `build.py` 的 `PYTHONS`，依產出專案的 `requires-python` 選用。
 - 模版 tag `v<版本>` 用 annotated tag（`git tag -a`），核心套件 tag `core-v<版本>` 用 lightweight tag。兩者落在同一 commit 時，反過來做會讓產出專案把 `core-v*` 記成模版版本。
 - `example/` 與 `template/` 有同一批產出專案檔案，改一邊要同步另一邊。例外：`upload_dist.sh`（範例專案沒有內部套件）與產出專案文件（`README.md`、`docs/`）只在 `template/`。
 - 產出專案文件寫的指令、路徑與設定名取自核心套件與 `upload_dist.sh`，改那些行為時一起改文件。

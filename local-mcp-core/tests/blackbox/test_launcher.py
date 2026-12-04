@@ -40,21 +40,14 @@ def test_launcher_without_any_version_says_so_on_stderr(install):
     process = install.popen(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     out, err = process.communicate(timeout=20)
     assert (process.returncode, out) == (1, "")
-    assert "installer" in err
+    assert "installer package" in err
 
 
-def test_launcher_passes_http_through(install, tmp_path):
+def test_launcher_passes_http_through(install, tmp_path, wait_for_port):
     install.add_version("1.0.0")
     with (tmp_path / "stdout.txt").open("wb") as out:
         process = install.popen("--http", stdout=out, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 20
-        while True:
-            try:
-                socket.create_connection(("127.0.0.1", install.port), timeout=1).close()
-                break
-            except OSError:
-                assert process.poll() is None and time.monotonic() < deadline
-                time.sleep(0.05)
+        wait_for_port(install.port, process)
 
         async def call():
             async with Client(f"http://127.0.0.1:{install.port}/mcp") as client:
@@ -76,7 +69,7 @@ def test_a_busy_http_port_reaches_the_caller_as_its_own_exit_code(install):
 
 
 @pytest.mark.parametrize("busy", [False, True], ids=["idle", "while-a-tool-runs"])
-def test_whole_chain_exits_within_300ms_of_stdin_eof(install, busy):
+def test_whole_chain_exits_within_300ms_of_stdin_eof(install, initialize, busy):
     install.add_version("1.0.0")
     process = install.popen(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -84,9 +77,7 @@ def test_whole_chain_exits_within_300ms_of_stdin_eof(install, busy):
         process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
         process.stdin.flush()
 
-    client = {"protocolVersion": "2025-11-25", "capabilities": {}}
-    client["clientInfo"] = {"name": "raw", "version": "0"}
-    send(id=1, method="initialize", params=client)
+    send(**initialize)
     assert json.loads(process.stdout.readline())["id"] == 1
     send(method="notifications/initialized")
     if busy:
@@ -107,7 +98,7 @@ def test_whole_chain_exits_within_300ms_of_stdin_eof(install, busy):
 
 def test_the_package_ships_no_self_made_exe(install):
     package = install.add_version("1.0.0")
-    with zipfile.ZipFile(embeddable_zip()) as archive:
+    with zipfile.ZipFile(embeddable_zip(package)) as archive:
         official = {name for name in archive.namelist() if name.endswith(".exe")}
     assert {p.name for p in (install.root / "launcher").glob("*.exe")} == official
     assert {p.name for p in (package / "runtime").glob("*.exe")} == official

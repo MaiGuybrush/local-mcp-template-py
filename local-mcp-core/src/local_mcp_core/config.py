@@ -31,6 +31,20 @@ CORE_DEFAULTS = {
     "app": {},
 }
 
+_YEAR = 365 * 24 * 60 * 60
+# What an override may set the numeric `[core]` keys to; outside it the default stays, so that a
+# wrong number never stops the start. The launcher repeats the range of the one it reads.
+_OVERRIDE_RANGES = {
+    "core.http_port": range(1, 65536),
+    "core.ready_timeout_seconds": range(1, _YEAR + 1),
+    "core.update_check_interval_seconds": range(1, _YEAR + 1),
+    "core.http_idle_restart_seconds": range(1, _YEAR + 1),
+    "core.log_max_bytes": range(2**40),
+    "core.log_backup_count": range(1001),  # each rotation goes through them all
+    "core.log_retention_days": range(36501),
+    "core.log_total_max_bytes": range(2**40),
+}
+
 # ponytail: one server per process, so the current project and its settings are module state.
 _project: Path | None = None
 _settings: dict = {}
@@ -85,6 +99,8 @@ def _apply_override(defaults: dict, override: dict, prefix: str = "") -> dict:
         elif type(value) is not type(defaults[key]):
             expected = type(defaults[key]).__name__
             log.warning("override of %s ignored: expected %s", name, expected)
+        elif name in _OVERRIDE_RANGES and value not in _OVERRIDE_RANGES[name]:
+            log.warning("override of %s ignored: out of range", name)
         elif isinstance(value, dict):
             merged[key] = _apply_override(defaults[key], value, f"{name}.")
         else:

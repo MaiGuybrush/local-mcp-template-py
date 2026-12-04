@@ -36,12 +36,6 @@ def start_raw(install, *args):
     return process, send
 
 
-def initialize(send):
-    client = {"protocolVersion": "2025-11-25", "capabilities": {}}
-    client["clientInfo"] = {"name": "raw", "version": "0"}
-    send(id=1, method="initialize", params=client)
-
-
 def wait_for_line(stream, text):
     while text not in (line := stream.readline()):
         assert line, f"exited without writing {text}"
@@ -75,10 +69,10 @@ def test_the_second_failure_marks_the_version_bad(install, two_versions):
     assert "version 1.1.0 failed" in logs and "marked bad" in logs
 
 
-def test_a_version_that_has_served_is_never_rolled_back(install, two_versions):
+def test_a_version_that_has_served_is_never_rolled_back(install, two_versions, initialize):
     two_versions("register")
     process, send = start_raw(install)
-    initialize(send)
+    send(**initialize)
     assert json.loads(process.stdout.readline())["id"] == 1
     assert install.healthy("1.1.0")  # written before the first request was read
     send(method="notifications/initialized")
@@ -98,8 +92,15 @@ def test_a_version_that_has_served_is_never_rolled_back(install, two_versions):
         (600, "[core]\nready_timeout_seconds = 3"),
         (3, '[core]\nready_timeout_seconds = "soon"'),
         (3, "not toml"),
+        (3, f"[core]\nready_timeout_seconds = {10**400}"),
     ],
-    ids=["default-setting", "user-override", "override-of-wrong-type", "override-unreadable"],
+    ids=[
+        "default-setting",
+        "user-override",
+        "override-of-wrong-type",
+        "override-unreadable",
+        "override-out-of-range",
+    ],
 )
 def test_a_version_not_ready_in_time_is_replaced(install, two_versions, default, override):
     two_versions("register_hang", core=f"ready_timeout_seconds = {default}")
@@ -129,10 +130,12 @@ def test_a_bad_version_still_runs_when_there_is_no_other(install):
 
 
 @pytest.mark.parametrize("register", ["register_crash", "register_hang"])
-def test_a_client_closing_during_startup_is_not_a_failure(install, two_versions, register):
+def test_a_client_closing_during_startup_is_not_a_failure(
+    install, two_versions, initialize, register
+):
     two_versions(register, core="ready_timeout_seconds = 2")
     process, send = start_raw(install)
-    initialize(send)  # left unread in the pipe, as with a client that gives up waiting
+    send(**initialize)  # left unread in the pipe, as with a client that gives up waiting
     process.stdin.close()
     assert process.stdout.read() == b""
     process.wait(timeout=20)
@@ -171,19 +174,12 @@ def test_a_busy_http_port_is_not_a_failure(install, two_versions):
     assert not install.healthy("1.1.0") and not install.healthy("1.0.0")
 
 
-def test_http_mode_falls_back_too(install):
+def test_http_mode_falls_back_too(install, wait_for_port):
     install.add_version("1.0.0")
     port = install.port
     install.add_version("1.1.0", register="register_crash")
     process = install.popen("--http", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.monotonic() + 30
-    while True:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            break
-        except OSError:
-            assert process.poll() is None and time.monotonic() < deadline
-            time.sleep(0.05)
+    wait_for_port(port, process)
     assert install.healthy("1.0.0")  # written before listening
 
     async def served():

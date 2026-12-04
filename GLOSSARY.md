@@ -79,6 +79,10 @@ _Avoid_: 更新伺服器, 更新機制
 **MCP Manager**:
 後端日後建置、介面相容於 AppManager 的更新來源。
 
+**版本包 (Version Package)**:
+單一版本的完整 zip，含程式、Python、相依套件與預設設定。發布時上傳到更新來源，使用者的電腦自動更新時整包下載。
+_Avoid_: 更新包, 安裝包（指首次安裝或重裝用的 zip）
+
 **安裝包 (Installer Package)**:
 開發者發布時組好、放在共用位置的 zip，含安裝入口與一個完整版本，供使用者首次安裝或重裝。
-_Avoid_: 更新包（指自動更新下載的全量包）, installer
+_Avoid_: 版本包（指自動更新下載的 zip）, installer

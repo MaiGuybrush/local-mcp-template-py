@@ -22,7 +22,7 @@ tests/                    test_hello.py、test_smoke.py
 dist/                     發布產物，不 commit
 ```
 
-新增相依套件用 `uv add <套件>`。版本包帶 embeddable Python 與預裝套件，使用者電腦不跑 `pip`；系統層驅動不會一起裝，大型 ML / GPU 套件不保證可用。
+新增相依套件用 `uv add <套件>`。版本包帶 embeddable Python（依 `requires-python` 決定，目前只能是 `==3.12.*`）與預裝套件，使用者電腦不跑 `pip`；系統層驅動不會一起裝，大型 ML / GPU 套件不保證可用。
 
 ## `.dev\` 與 `LOCAL_MCP_HOME`
 
@@ -62,7 +62,7 @@ settings()["greeting"]
 
 - 使用者覆寫值在 `<home>\config\config.toml`，逐 key 覆蓋，list 整個取代。沒有環境變數覆寫。
 - 覆寫值打錯不會擋啟動：整檔解析失敗就忽略整檔；型別與預設不同、或預設設定沒有的 key 會忽略；都記 WARNING。所以**要讓使用者能覆寫的 key，一定要寫在 `config.default.toml`**。
-- 只檢查型別。值的範圍請在 tool 裡自己檢查。
+- `[app]` 只檢查型別，值的範圍請在 tool 裡自己檢查。`[core]` 的數值超出可用範圍（例如 `http_port = 70000`）時同樣用預設值並記 WARNING。
 - 程式永遠不寫 `config\`。要改所有人的設定，改 `config.default.toml` 後發新版。
 
 `[core]` 的 key 與預設值見 `config.default.toml` 的註解：
@@ -172,4 +172,4 @@ uv run python -m local_mcp_core.build . dist/versions --installer dist
 
 需要更多細節時請使用者在覆寫值設 `[core] log_level = "DEBUG"`。你自己的 log 用 `logging`，不要記密碼或 key。
 
-新版沒就緒就改跑前一版，累計兩次失敗在該電腦標壞（`state\bad\<版本>`）；更新時自我檢查失敗也標壞。標壞的版本不再下載，修好後發**更高版號**。啟動器本身有問題時，請使用者重裝安裝包。
+新版沒就緒就改跑前一版，累計兩次失敗在該電腦標壞（`state\bad\<版本>`）；更新時自我檢查失敗也標壞。標壞的版本不再下載，重裝它的安裝包也不會換上它（電腦上還有別的可用版本時），修好後發**更高版號**。啟動器本身有問題時，請使用者重裝安裝包。

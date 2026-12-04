@@ -4,10 +4,12 @@ Copied into the installer package next to `launcher\\` and `version.zip`, and ru
 `install.cmd` with the package's own Python. So: standard library only, one file.
 
 A reinstall keeps `config`, `data`, `logs`, `state` and the installed versions, replaces the
-launcher, and adds the packaged version only if it is newer than all installed ones.
+launcher, and adds the packaged version only if it is newer than all installed ones and the
+launcher would run it (not marked bad while another version works).
 """
 
 import argparse
+import contextlib
 import ctypes
 import os
 import re
@@ -19,9 +21,12 @@ import tomllib
 import traceback
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 PACKAGE = Path(__file__).resolve().parent
 SELF_CHECK_TIMEOUT = 180  # seconds; a first start can be slow while antivirus scans
+# What a version number looks like. The launcher, which stands alone, has its own copy.
+VERSION = r"\d+(?:\.\d+)*"
 
 # Run by the installed version's Python, which has pywin32: the standard library has no way to
 # write a .lnk file.
@@ -74,7 +79,19 @@ class Busy(Exception):
     pass
 
 
-def number(version: str) -> tuple[int, ...]:
+class Layout(NamedTuple):
+    """Where an installed server's files are."""
+
+    root: Path  # holds `versions` and `launcher`
+    home: Path  # holds `config`, `logs` and `state`: the root, unless LOCAL_MCP_HOME moved them
+
+    @property
+    def state(self) -> Path:
+        return self.home / "state"
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """The sort key of a version number: 1.10.0 comes after 1.9.0."""
     return tuple(map(int, version.split(".")))
 
 
@@ -83,21 +100,21 @@ def installed(root: Path) -> list[Path]:
     found = [
         path
         for path in (root / "versions").glob("*")
-        if re.fullmatch(r"\d+(\.\d+)*", path.name) and (path / "runtime" / "python.exe").is_file()
+        if re.fullmatch(VERSION, path.name) and (path / "runtime" / "python.exe").is_file()
     ]
-    return sorted(found, key=lambda path: number(path.name), reverse=True)
+    return sorted(found, key=lambda path: version_key(path.name), reverse=True)
 
 
-def usable(root: Path, state: Path) -> list[Path]:
-    """What the launcher picks from, newest first: it passes over a version marked bad unless
-    that version has been healthy once, or no other is left."""
-    present = installed(root)
-    found = [
-        path
-        for path in present
-        if (path / "healthy").is_file() or not (state / "bad" / path.name).is_file()
-    ]
-    return found or present
+def skipped(layout: Layout, version: str) -> bool:
+    """Marked bad and never healthy: the launcher passes over it while another version can run."""
+    healthy = layout.root / "versions" / version / "healthy"
+    return (layout.state / "bad" / version).is_file() and not healthy.is_file()
+
+
+def usable(layout: Layout) -> list[Path]:
+    """What the launcher picks from, newest first."""
+    present = installed(layout.root)
+    return [path for path in present if not skipped(layout, path.name)] or present
 
 
 def in_use(program: Path) -> bool:
@@ -111,16 +128,22 @@ def in_use(program: Path) -> bool:
         return True
 
 
-def self_check(version_dir: Path, root: Path, log: Path) -> None:
+def own_code(version_dir: Path, layout: Layout, flag: str) -> dict:
+    """The `subprocess` arguments that run the code of the version in `version_dir` with `flag`."""
+    return {
+        "args": [version_dir / "runtime" / "python.exe", "-m", "local_mcp_core", flag],
+        "cwd": layout.root,
+        # The version looks for settings and logs where this layout has them.
+        "env": {**os.environ, "LOCAL_MCP_HOME": str(layout.home)},
+        "stdin": subprocess.DEVNULL,
+    }
+
+
+def self_check(version_dir: Path, layout: Layout, log: Path) -> None:
     """Load dependencies, read settings and register tools with that version. Writes no data."""
-    environment = {k: v for k, v in os.environ.items() if k != "LOCAL_MCP_HOME"}
-    command = [version_dir / "runtime" / "python.exe", "-m", "local_mcp_core", "--self-check"]
     with log.open("ab") as output:
         subprocess.run(
-            command,
-            env=environment,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
+            **own_code(version_dir, layout, "--self-check"),
             stdout=output,
             stderr=output,
             timeout=SELF_CHECK_TIMEOUT,
@@ -128,8 +151,27 @@ def self_check(version_dir: Path, root: Path, log: Path) -> None:
         )
 
 
+@contextlib.contextmanager
+def staged(root: Path, version: str, package: Path):
+    """The version zip `package`, unpacked into `versions\\<version>.partial`.
+
+    That is no version number, so it is never launched. Check it there, then `rename_when_free`
+    it into place; whatever is still there afterwards is removed.
+    """
+    staging = root / "versions" / f"{version}.partial"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(staging)
+        # With it, the launcher would never roll this version back.
+        (staging / "healthy").unlink(missing_ok=True)
+        yield staging
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def rename_when_free(staging: Path, target: Path) -> Path:
-    """Put a checked version into place, in one step. The updater does the same."""
+    """Put a checked version into place, in one step."""
     if target.exists():  # it has no runtime: left over from a partial deletion
         shutil.rmtree(target)
     for attempt in range(20):
@@ -141,17 +183,11 @@ def rename_when_free(staging: Path, target: Path) -> Path:
             time.sleep(0.5)
 
 
-def add_version(root: Path, version: str, log: Path) -> Path:
+def add_version(layout: Layout, version: str, log: Path) -> Path:
     """Unpack, self-check, and only then rename: a version that fails never gets launched."""
-    staging = root / "versions" / f"{version}.partial"  # not a version number: never launched
-    shutil.rmtree(staging, ignore_errors=True)
-    try:
-        with zipfile.ZipFile(PACKAGE / "version.zip") as archive:
-            archive.extractall(staging)
-        self_check(staging, root, log)
+    with staged(layout.root, version, PACKAGE / "version.zip") as staging:
+        self_check(staging, layout, log)
         return rename_when_free(staging, staging.with_name(version))
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
 
 
 def desktop() -> Path:
@@ -181,7 +217,7 @@ def http_port(root: Path, defaults: dict) -> int:
         port = override["core"]["http_port"]
     except (OSError, ValueError, KeyError, TypeError):
         port = None
-    return port if type(port) is int else defaults["core"]["http_port"]
+    return port if type(port) is int and 0 < port < 65536 else defaults["core"]["http_port"]
 
 
 def install(root: Path, project: dict, defaults: dict, shortcut_dir: Path, log: Path) -> None:
@@ -196,18 +232,25 @@ def install(root: Path, project: dict, defaults: dict, shortcut_dir: Path, log: 
     paths = {key: str(path).replace("%", "%%") for key, path in paths.items()}
     (root / "uninstall.cmd").write_text(UNINSTALL.format(**paths), encoding="utf-8")
 
+    layout = Layout(root, home=root)
     present = installed(root)
-    added = not present or number(version) > number(present[0].name)
+    # The launcher would pass over the packaged version: never claim to have installed that.
+    broken = skipped(layout, version) and any(not skipped(layout, p.name) for p in present)
+    newer = not present or version_key(version) > version_key(present[0].name)
+    added = newer and not broken
     if added:
-        running = add_version(root, version, log)
+        running = add_version(layout, version, log)
     else:
-        running = usable(root, root / "state")[0]
-        self_check(running, root, log)
+        running = usable(layout)[0]
+        self_check(running, layout, log)
 
     command = f"{launcher / 'python.exe'} {launcher / 'launcher.py'}"
     display = project["tool"]["local-mcp"].get("display-name", name)
     print(f"\n安裝完成：{display} {running.name}")
-    if not added:
+    if broken:
+        print(f"注意：安裝包的版本 {version} 在這台電腦上已標記為故障，不會使用它。")
+        print("保留原本可用的版本；啟動器已更新。請向開發者索取版本號更高的安裝包。")
+    elif not added:
         print(f"安裝包的版本 {version} 沒有比已安裝的新，保留現有版本；啟動器已更新。")
     print("\n下一步：在 MCP client（例如 OpenWork）新增一個本機 MCP server，")
     print("把下面這一行指令貼上，只需要做一次：\n")
