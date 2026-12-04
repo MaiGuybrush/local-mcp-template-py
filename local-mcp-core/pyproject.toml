@@ -1,0 +1,28 @@
+[project]
+name = "local-mcp-core"
+version = "0.1.0"
+description = "Shared core of the local MCP server template: server entry point and test client."
+requires-python = "==3.12.*"
+dependencies = [
+    "mcp>=2.3,<3",
+    "uvicorn",
+]
+
+[project.scripts]
+local-mcp = "local_mcp_core.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
