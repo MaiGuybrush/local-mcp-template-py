@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import threading
+from collections.abc import Callable
 from typing import NoReturn
 
 import anyio
@@ -59,14 +60,15 @@ class _ExitOnEof:
             raise
 
 
-async def _serve(mcp: MCPServer) -> None:
+async def _serve(mcp: MCPServer, on_serving: Callable[[], None]) -> None:
     # What MCPServer.run() does, which offers no way to see the EOF.
     async with stdio_server() as (read_stream, write_stream):
+        on_serving()  # only now is fd 1 off the wire for whatever else runs in this process
         server = mcp._lowlevel_server
         options = server.create_initialization_options()
         await server.run(_ExitOnEof(read_stream), write_stream, options)
 
 
-def run_stdio(mcp: MCPServer) -> NoReturn:
-    anyio.run(_serve, mcp)
+def run_stdio(mcp: MCPServer, on_serving: Callable[[], None] = lambda: None) -> NoReturn:
+    anyio.run(_serve, mcp, on_serving)
     _exit_now()

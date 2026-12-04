@@ -116,6 +116,19 @@ def self_check(version_dir: Path, root: Path, log: Path) -> None:
         )
 
 
+def rename_when_free(staging: Path, target: Path) -> Path:
+    """Put a checked version into place, in one step. The updater does the same."""
+    if target.exists():  # it has no runtime: left over from a partial deletion
+        shutil.rmtree(target)
+    for attempt in range(20):
+        try:
+            return staging.rename(target)
+        except PermissionError:  # antivirus may still hold what just ran
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
+
+
 def add_version(root: Path, version: str, log: Path) -> Path:
     """Unpack, self-check, and only then rename: a version that fails never gets launched."""
     staging = root / "versions" / f"{version}.partial"  # not a version number: never launched
@@ -124,16 +137,7 @@ def add_version(root: Path, version: str, log: Path) -> Path:
         with zipfile.ZipFile(PACKAGE / "version.zip") as archive:
             archive.extractall(staging)
         self_check(staging, root, log)
-        target = staging.with_name(version)
-        if target.exists():  # it has no runtime: left over from a partial deletion
-            shutil.rmtree(target)
-        for attempt in range(20):
-            try:
-                return staging.rename(target)
-            except PermissionError:  # antivirus may still hold what just ran
-                if attempt == 19:
-                    raise
-                time.sleep(0.5)
+        return rename_when_free(staging, staging.with_name(version))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
