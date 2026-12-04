@@ -1,0 +1,16 @@
+# Default settings of this version. A user overrides single values in `config\config.toml`;
+# an override of a key not listed here is ignored ([core] log_* keys always exist).
+# Only add keys: never give an existing one a new meaning.
+
+[core]
+# HTTP mode listens on 127.0.0.1 at this port.
+http_port = {{ http_port }}
+# Logs: one file per process. DEBUG, INFO, WARNING or ERROR.
+log_level = "INFO"
+log_max_bytes = 10485760
+log_backup_count = 3
+log_retention_days = 14
+log_total_max_bytes = 104857600
+
+[app]
+# Settings of your tools, read with `local_mcp_core.settings()`.

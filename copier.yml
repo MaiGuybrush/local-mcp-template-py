@@ -1,0 +1,103 @@
+_subdirectory: template
+# `ask:` appeared in 9.19.0.
+_min_copier_version: "9.19.0"
+# Nothing here runs code (no tasks, migrations or extensions), so `--trust` is never needed.
+_message_after_copy: |
+  Created {{ project_name }}. Next steps:
+
+    cd "{{ _copier_conf.dst_path }}"
+    git init
+    uv sync
+    git add -A
+    git commit -m "scaffold"
+    uv run pytest
+    uv run local-mcp --stdio    (or --http)
+
+  Do not skip `git init` and this first commit: without them the project can never take
+  template updates (`copier update`).
+
+# --- Questions ---
+
+project_name:
+  type: str
+  help: Project name in kebab-case. Also the distribution name, install folder and application ID.
+  validator: >-
+    {% if not (project_name | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %}
+    Use kebab-case: lowercase letters and digits joined by "-", starting with a letter.
+    {% endif %}
+
+package_name:
+  type: str
+  help: Python package name.
+  default: "{{ project_name | replace('-', '_') }}"
+  validator: >-
+    {% if not (package_name | regex_search('^[a-z_][a-z0-9_]*$')) %}
+    Use lowercase letters, digits and "_", not starting with a digit.
+    {% endif %}
+
+description:
+  type: str
+  help: Description (may be empty).
+  default: ""
+
+display_name:
+  type: str
+  help: MCP server display name.
+  default: "{{ project_name }}"
+
+upload_host:
+  type: str
+  help: Upload service host (empty uses the internal package's built-in value).
+  default: ""
+
+owner:
+  type: str
+  help: Owner of the project (required).
+  validator: "{% if not (owner | trim) %}Owner is required.{% endif %}"
+
+internal_package_url:
+  type: str
+  help: >-
+    Internal update-source package as <git URL>@<version tag> (empty: no automatic update and
+    no upload command).
+  default: ""
+  validator: >-
+    {% if internal_package_url and
+    not (internal_package_url | regex_search('^[a-z+]+://[^ "]+@[^@/ "]+$')) %}
+    Use <git URL>@<version tag>, e.g. https://<host>/<repo>.git@v1.0.0
+    {% endif %}
+
+# --- Not asked ---
+
+# Drawn once, at scaffold time. `ask: false` (not `when: false`) stores it in the answers file,
+# so `copier update` keeps it instead of drawing a new one.
+http_port:
+  type: int
+  ask: false
+  default: "{{ range(49152, 65536) | random }}"
+
+# `when: false` values are not stored: every `copier update` takes them from the new template.
+
+department_folder:
+  type: str
+  when: false
+  default: CIM-MCP
+
+python_version:
+  type: str
+  when: false
+  default: "3.12"
+
+# The only place the core package's repo address is written. Change it when the repo moves.
+core_repo_url:
+  type: str
+  when: false
+  default: https://github.com/MaiGuybrush/local-mcp-template-py.git
+
+# Raise together with local-mcp-core's version, in the same template release.
+# The generated project depends on core_repo_url at this tag (subdirectory local-mcp-core).
+# While the tag is not published, use a local clone that has it (see README.md).
+core_tag:
+  type: str
+  when: false
+  default: core-v0.1.0
