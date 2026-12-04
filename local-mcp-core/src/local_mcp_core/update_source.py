@@ -8,7 +8,8 @@ An implementation is registered as an entry point of the group `local_mcp.update
 The core calls `factory(app_name, settings)`: `app_name` is the generated project's
 distribution name, `settings` the `[update_source]` table of that version's default settings
 (users cannot override it). It returns an `UpdateSource`. Install one implementation only;
-without one there is no automatic update.
+without one there is no automatic update. The factory is called once per process and should
+leave the network to the methods: if it raises, that process never updates.
 
 The methods run on a background thread of a serving server: never write to stdout, and keep
 retries and timeouts inside, so that every call ends. Report failures with the two errors
