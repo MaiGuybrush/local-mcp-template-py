@@ -22,20 +22,32 @@ import subprocess
 import threading
 import time
 import tomllib
-import zipfile
 from pathlib import Path
 
 from . import config, logs
-from .install import SELF_CHECK_TIMEOUT, installed, number, rename_when_free, usable
+from .install import (
+    SELF_CHECK_TIMEOUT,
+    VERSION,
+    Layout,
+    installed,
+    own_code,
+    rename_when_free,
+    staged,
+    usable,
+    version_key,
+)
 from .server import idle_seconds
 from .update_source import UpdateSource, UpdateSourceError, load
 
 log = logging.getLogger(__name__)
 
-VERSION = re.compile(r"\d+(\.\d+)*")  # it becomes a directory name, and the launcher orders by it
 # A client killing the whole process tree may take the self-check first: wait this long, so that
 # it takes the server too before the version is marked bad for good.
 KILL_GRACE = 0.5
+
+
+def _layout(version_dir: Path) -> Layout:
+    return Layout(version_dir.parent.parent, home=config.home_dir(version_dir))
 
 
 def start() -> None:
@@ -55,14 +67,13 @@ def restart_when_idle(server) -> threading.Event:
 
 
 def _watch(version_dir: Path, server, restart: threading.Event) -> None:
-    root = version_dir.parent.parent
-    state = config.home_dir(version_dir) / "state"
+    layout = _layout(version_dir)
     while True:
         time.sleep(1)
         if idle_seconds() >= config.current()["core"]["http_idle_restart_seconds"]:
             # Read from disk: another instance may have downloaded it.
-            newest = usable(root, state)[0].name
-            if number(newest) > number(version_dir.name):
+            newest = usable(layout)[0].name
+            if version_key(newest) > version_key(version_dir.name):
                 break
     log.info("version %s is ready and the server is idle: restarting", newest)
     restart.set()
@@ -98,11 +109,10 @@ def _run(version_dir: Path) -> None:
     if source is None:
         log.info("no update source installed: no automatic update")
         return
-    root = version_dir.parent.parent
-    state = config.home_dir(version_dir) / "state"
+    layout = _layout(version_dir)
     while True:
         try:
-            _check(source, root, state)
+            _check(source, layout)
         except UpdateSourceError as error:
             log.warning("update check failed, %s: %s", type(error).__name__, error)
         except Exception:
@@ -123,7 +133,8 @@ def _lock(path: Path):
             yield True
 
 
-def _check(source: UpdateSource, root: Path, state: Path) -> None:
+def _check(source: UpdateSource, layout: Layout) -> None:
+    root, state = layout.root, layout.state
     logs.cleanup()
     with _lock(state / "update.lock") as locked:
         if not locked:
@@ -139,12 +150,13 @@ def _check(source: UpdateSource, root: Path, state: Path) -> None:
         candidate = source.latest_candidate(current)
         if candidate is None:
             log.info("no version newer than %s", current)
-        elif not VERSION.fullmatch(candidate) or number(candidate) <= number(current):
+        # It becomes a directory name, and the launcher orders by it.
+        elif not re.fullmatch(VERSION, candidate) or version_key(candidate) <= version_key(current):
             log.warning("update source offered %r, not a version newer than %s", candidate, current)
         elif (state / "bad" / candidate).is_file():
             log.info("version %s is marked bad: not downloaded", candidate)
         else:
-            _add(source, root, state, candidate)
+            _add(source, layout, candidate)
 
 
 def _download(source: UpdateSource, state: Path, version: str) -> Path | None:
@@ -174,12 +186,11 @@ def _download(source: UpdateSource, state: Path, version: str) -> Path | None:
     return archive
 
 
-def _run_new(version_dir: Path, root: Path, flag: str) -> str | None:
+def _run_new(version_dir: Path, layout: Layout, flag: str) -> str | None:
     """Run the new version's own code with `flag`. None on success, otherwise what went wrong."""
     import win32api
     import win32job
 
-    command = [version_dir / "runtime" / "python.exe", "-m", "local_mcp_core", flag]
     # A job that is closed with this process takes the child along, however this process ends.
     job = win32job.CreateJobObject(None, "")
     limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
@@ -189,9 +200,7 @@ def _run_new(version_dir: Path, root: Path, flag: str) -> str | None:
     try:
         # All three redirected: the child must not get hold of the MCP wire.
         child = subprocess.Popen(
-            command,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
+            **own_code(version_dir, layout, flag),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW,
@@ -210,29 +219,24 @@ def _run_new(version_dir: Path, root: Path, flag: str) -> str | None:
     return f"exit code {child.returncode}\n{output[-4000:].decode(errors='replace')}"
 
 
-def _add(source: UpdateSource, root: Path, state: Path, version: str) -> None:
+def _add(source: UpdateSource, layout: Layout, version: str) -> None:
     """Download `version` and put it in `versions`, if it passes every check."""
-    if not (archive := _download(source, state, version)):
+    if not (archive := _download(source, layout.state, version)):
         return
-    staging = root / "versions" / f"{version}.partial"  # not a version number: never launched
     try:
-        with zipfile.ZipFile(archive) as zipped:
-            zipped.extractall(staging)
-        # With it, the launcher would never roll this version back.
-        (staging / "healthy").unlink(missing_ok=True)
-        if failure := _run_new(staging, root, "--self-check"):
-            time.sleep(KILL_GRACE)
-            (state / "bad").mkdir(exist_ok=True)
-            (state / "bad" / version).touch()
-            log.error("version %s failed its self-check, marked bad: %s", version, failure)
-        elif failure := _run_new(staging, root, "--check-update-source"):
-            # The source may just be unreachable: not marked, downloaded again next time.
-            log.warning("version %s could not query its update source: %s", version, failure)
-        else:
-            rename_when_free(staging, staging.with_name(version))
-            log.info("version %s is ready: it runs from the next start", version)
+        with staged(layout.root, version, archive) as staging:
+            if failure := _run_new(staging, layout, "--self-check"):
+                time.sleep(KILL_GRACE)
+                (layout.state / "bad").mkdir(exist_ok=True)
+                (layout.state / "bad" / version).touch()
+                log.error("version %s failed its self-check, marked bad: %s", version, failure)
+            elif failure := _run_new(staging, layout, "--check-update-source"):
+                # The source may just be unreachable: not marked, downloaded again next time.
+                log.warning("version %s could not query its update source: %s", version, failure)
+            else:
+                rename_when_free(staging, staging.with_name(version))
+                log.info("version %s is ready: it runs from the next start", version)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
         archive.unlink(missing_ok=True)
 
 
@@ -241,10 +245,10 @@ def _remove_old_versions(root: Path) -> None:
     healthy = [path for path in installed(root) if (path / "healthy").is_file()]
     if not healthy:
         return
-    oldest_kept = number(healthy[:2][-1].name)
+    oldest_kept = version_key(healthy[:2][-1].name)
     # Not installed(): a version only partly deleted last time has no runtime any more.
     for path in (root / "versions").glob("*"):
-        if not VERSION.fullmatch(path.name) or number(path.name) >= oldest_kept:
+        if not re.fullmatch(VERSION, path.name) or version_key(path.name) >= oldest_kept:
             continue
         try:
             # Windows refuses to delete a running program: then nothing else is touched.

@@ -5,5 +5,5 @@
 ## Consequences
 
 - 原始碼在使用者電腦上看得到。
-- embeddable 版預設不執行 `import site`，pywin32 等依賴 `.pth` 的套件需額外設定，尚未實測。
+- embeddable 版預設不執行 `import site`，依賴 `.pth` 的套件要另外處理。pywin32 已實測可載入（#28，Python 3.12.10）：核心套件用 `site.addsitedir` 處理版本包的 `site-packages`，它的 `.pth` 才會生效；不需要跑 postinstall。
 - 尚未驗證：第三方套件的原生檔未必有簽章；公司沒有 code signing 憑證、防毒例外只能按檔案雜湊開時，自動更新可能失效。

@@ -48,7 +48,7 @@ def ready_timeout(version):
         with contextlib.suppress(OSError, ValueError, RecursionError, KeyError, TypeError):
             core = tomllib.loads(path.read_text(encoding="utf-8-sig"))["core"]
             value = core["ready_timeout_seconds"]
-            if type(value) is int and value > 0:
+            if type(value) is int and 0 < value <= 365 * 86400:  # the range in config.py
                 seconds = value
     return seconds
 
@@ -120,7 +120,7 @@ def main():
     while code == RESTART_EXIT:  # HTTP mode, idle, a newer version in place: pick again
         available = versions()
         if not available:
-            sys.exit(f"no installed version under {ROOT}; please run the installer again")
+            sys.exit(f"no installed version under {ROOT}; please run the installer package again")
         for version in available:
             code, fall_back = run(version, can_fall_back=version != available[-1])
             if not fall_back:

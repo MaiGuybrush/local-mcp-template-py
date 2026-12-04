@@ -7,26 +7,12 @@ import subprocess
 import sys
 
 import pytest
-from test_entry_point import wait_for_port
 
 COMMAND = [sys.executable, "-m", "local_mcp_core", "--http"]
 
-INITIALIZE = json.dumps(
-    {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": {"name": "raw", "version": "0"},
-        },
-    }
-).encode()
-
 
 @pytest.fixture
-def server(project, port):
+def server(project, port, wait_for_port):
     """The port of a running HTTP server."""
     with (project / "output.txt").open("wb") as output:
         process = subprocess.Popen(COMMAND, stdout=output, stderr=output)
@@ -38,13 +24,14 @@ def server(project, port):
             process.wait()
 
 
-def post(port, host, origin=None):
+def post(initialize, port, host, origin=None):
     """The status of an `initialize` request sent with exactly this Host and Origin."""
+    body = json.dumps(initialize).encode()
     headers = {
         "Host": host.format(port=port),
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
-        "Content-Length": str(len(INITIALIZE)),
+        "Content-Length": str(len(body)),
     }
     if origin is not None:
         headers["Origin"] = origin.format(port=port)
@@ -53,7 +40,7 @@ def post(port, host, origin=None):
         connection.putrequest("POST", "/mcp", skip_host=True)
         for name, value in headers.items():
             connection.putheader(name, value)
-        connection.endheaders(INITIALIZE)
+        connection.endheaders(body)
         return connection.getresponse().status
     finally:
         connection.close()
@@ -72,8 +59,8 @@ def post(port, host, origin=None):
         ("localhost:1.evil.com", 421),
     ],
 )
-def test_only_a_loopback_host_is_served(server, host, status):
-    assert post(server, host) == status
+def test_only_a_loopback_host_is_served(server, initialize, host, status):
+    assert post(initialize, server, host) == status
 
 
 @pytest.mark.parametrize(
@@ -92,8 +79,8 @@ def test_only_a_loopback_host_is_served(server, host, status):
         ("", 403),
     ],
 )
-def test_with_an_origin_only_a_loopback_one_is_served(server, origin, status):
-    assert post(server, "127.0.0.1:{port}", origin) == status
+def test_with_an_origin_only_a_loopback_one_is_served(server, initialize, origin, status):
+    assert post(initialize, server, "127.0.0.1:{port}", origin) == status
 
 
 def test_it_listens_on_127_0_0_1_only(server):
@@ -115,8 +102,25 @@ def test_a_busy_port_is_logged_and_has_its_own_exit_code(project, port):
         assert f"cannot listen on 127.0.0.1:{port}" in written
 
 
-def test_a_second_instance_exits_and_leaves_the_first_serving(server):
+def test_an_override_out_of_range_never_stops_the_start(project, port, wait_for_port):
+    (project / ".dev" / "config").mkdir(parents=True)
+    # 70000 is no port; a retention of 10**400 days cannot even be subtracted from the clock.
+    override = f"[core]\nhttp_port = 70000\nlog_retention_days = {10**400}\n"
+    (project / ".dev" / "config" / "config.toml").write_text(override, encoding="utf-8")
+    with (project / "output.txt").open("wb") as output:
+        process = subprocess.Popen(COMMAND, stdout=output, stderr=output)
+        try:
+            wait_for_port(port, process)  # the default's
+        finally:
+            process.kill()
+            process.wait()
+
+    written = (project / "output.txt").read_text(encoding="utf-8", errors="replace")
+    assert "WARNING" in written and "core.http_port ignored: out of range" in written
+
+
+def test_a_second_instance_exits_and_leaves_the_first_serving(server, initialize):
     done = subprocess.run(COMMAND, check=False, capture_output=True, timeout=20)
 
     assert done.returncode == 10, done.stderr
-    assert post(server, "127.0.0.1:{port}") == 200
+    assert post(initialize, server, "127.0.0.1:{port}") == 200

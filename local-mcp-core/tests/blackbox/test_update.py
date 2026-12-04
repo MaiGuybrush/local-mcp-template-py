@@ -4,7 +4,6 @@ import contextlib
 import hashlib
 import msvcrt
 import shutil
-import socket
 import subprocess
 import time
 import zipfile
@@ -344,21 +343,9 @@ async def test_an_old_launcher_runs_and_updates_packages_of_this_core(install, s
     assert install.failures("1.2.0") == 1
 
 
-def listening(install, process):
-    """Wait until the HTTP server, whichever version that is by now, takes connections."""
-
-    def connects():
-        assert process.poll() is None, "the launcher must keep running"
-        with contextlib.suppress(OSError):
-            socket.create_connection(("127.0.0.1", install.port), timeout=1).close()
-            return True
-
-    wait_until(connects)
-
-
-def start_http(install):
+def start_http(install, wait_for_port):
     process = install.popen("--http", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    listening(install, process)
+    wait_for_port(install.port, process, timeout=90)
     return process
 
 
@@ -384,9 +371,11 @@ def prepare(install, version, **options):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
-async def test_an_idle_http_server_restarts_into_the_new_version(install, source, mode):
+async def test_an_idle_http_server_restarts_into_the_new_version(
+    install, source, wait_for_port, mode
+):
     install.add_version("1.0.0", core=f"http_idle_restart_seconds = 2\n{source.settings()}")
-    process = start_http(install)
+    process = start_http(install, wait_for_port)
     source.publish("1.1.0", port=install.port)
     # A client that stays connected, with its long-lived stream open, is not a busy one.
     with contextlib.suppress(Exception):  # the restart cuts it off
@@ -396,15 +385,15 @@ async def test_an_idle_http_server_restarts_into_the_new_version(install, source
                 stream = client.listen(tools_list_changed=True)
             async with stream:
                 await anyio.to_thread.run_sync(wait_until, lambda: install.healthy("1.1.0"))
-    listening(install, process)  # the same launcher, the same port
+    wait_for_port(install.port, process, timeout=90)  # the same launcher, the same port
     assert await http_version(install) == "1.1.0"
 
 
 @pytest.mark.anyio
-async def test_http_restarts_only_after_the_idle_time_without_requests(install):
+async def test_http_restarts_only_after_the_idle_time_without_requests(install, wait_for_port):
     install.add_version("1.0.0", core="http_idle_restart_seconds = 3")
     activate = prepare(install, "1.1.0")
-    process = start_http(install)
+    process = start_http(install, wait_for_port)
     finished = []
 
     async with Client(url(install)) as client:
@@ -420,17 +409,17 @@ async def test_http_restarts_only_after_the_idle_time_without_requests(install):
     assert not install.healthy("1.1.0")
     wait_until(lambda: install.healthy("1.1.0"))
     assert time.monotonic() - finished[0] >= 3
-    listening(install, process)
+    wait_for_port(install.port, process, timeout=90)
     assert await http_version(install) == "1.1.0"
 
 
-def test_a_new_version_failing_after_the_idle_restart_is_rolled_back(install):
+def test_a_new_version_failing_after_the_idle_restart_is_rolled_back(install, wait_for_port):
     install.add_version("1.0.0", core="http_idle_restart_seconds = 2")
     activate = prepare(install, "1.1.0", register="register_crash")
-    process = start_http(install)
+    process = start_http(install, wait_for_port)
     activate()
     wait_until(lambda: install.bad("1.1.0"))  # tried twice, an idle time apart
-    listening(install, process)
+    wait_for_port(install.port, process, timeout=90)
     assert anyio.run(http_version, install) == "1.0.0"
     time.sleep(5)  # marked bad: no restart for it any more
     assert install.failures("1.1.0") == 2

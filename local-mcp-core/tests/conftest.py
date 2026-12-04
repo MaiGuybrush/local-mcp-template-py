@@ -1,7 +1,9 @@
-"""A throwaway generated project, written to a temp dir for each test."""
+"""Shared by all tests, the black-box ones too: a throwaway generated project, written to a
+temp dir for each test, and how to talk to a server by hand."""
 
 import socket
 import sys
+import time
 
 import pytest
 
@@ -37,6 +39,32 @@ def register(mcp):
     def unlisted() -> str:
         return "unlisted"
 """
+
+
+@pytest.fixture
+def initialize():
+    """The `initialize` request a client opens with, as raw JSON-RPC."""
+    client = {"name": "raw", "version": "0"}
+    params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": client}
+    return {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}
+
+
+@pytest.fixture
+def wait_for_port():
+    """`wait_for_port(port, process)`: until the server `process` takes connections."""
+
+    def wait(port, process, timeout=30):
+        deadline = time.monotonic() + timeout
+        while True:
+            assert process.poll() is None, "the process exited instead of listening"
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return
+            except OSError:
+                assert time.monotonic() < deadline, "nothing listened in time"
+                time.sleep(0.05)
+
+    return wait
 
 
 @pytest.fixture

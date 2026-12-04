@@ -115,7 +115,7 @@ MCP_UPLOAD_KEY='<寫入 key>'                    # 上傳用；沒有就整行�
 
 1. **改版本號**：`pyproject.toml` 的 `version`，只能是點分隔的數字（如 `0.2.0`），且**必須高於更新來源上目前最高的版本**（含已撤回的）。接著 `uv lock`，commit。
 2. **試裝**（建議）：先在自己電腦裝一次安裝包並呼叫 tool，做法見 [docs/DEVELOPING.md](docs/DEVELOPING.md#發布前試裝)。
-3. **跑腳本**：在 Git Bash、專案目錄執行 `bash upload_dist.sh`。它依序：
+3. **跑腳本**：在 Git Bash、專案目錄執行 `bash upload_dist.sh`。`uv.lock` 沒跟上 `pyproject.toml` 時它什麼都不做就停下（它不會自己改 `uv.lock`）。它依序：
    1. 跑測試與 smoke test；
    2. 在 `dist\` 組版本包 `{{ project_name }}-<版本>-win-amd64.zip` 與 `.sha256`；
    3. 組安裝包 `{{ project_name }}-<版本>-installer.zip` 放進 `INSTALLER_DIR`，刪掉超過保留數的舊版；

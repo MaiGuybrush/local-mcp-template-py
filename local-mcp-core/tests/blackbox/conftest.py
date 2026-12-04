@@ -104,7 +104,7 @@ def built(tmp_path_factory):
     (project / "config.default.toml").write_text("[core]\nhttp_port = 0\n", encoding="utf-8")
     (project / "src" / "blackbox_mcp" / "__init__.py").write_text(TOOLS, encoding="utf-8")
     subprocess.run([os.environ.get("UV", "uv"), "lock"], cwd=project, check=True)
-    build_launcher(tmp / "launcher")
+    build_launcher(project, tmp / "launcher")
     return build_version(project, tmp / "versions"), tmp / "launcher"
 
 

@@ -11,7 +11,6 @@ import anyio
 import pytest
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from test_entry_point import wait_for_port
 
 ERAS = ["legacy", "2026-07-28"]
 NEGOTIATED = {"legacy": "2025-11-25", "2026-07-28": "2026-07-28"}
@@ -174,7 +173,7 @@ def test_a_log_file_rotates(app):
     assert names == [stem, f"{stem}.1", f"{stem}.2", f"{stem}.3"]
 
 
-def test_http_uses_the_users_port_and_logs_both_eras(app):
+def test_http_uses_the_users_port_and_logs_both_eras(app, wait_for_port):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]

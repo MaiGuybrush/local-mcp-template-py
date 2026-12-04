@@ -4,6 +4,7 @@
 """
 
 import functools
+import json
 import os
 import shutil
 import subprocess
@@ -17,10 +18,6 @@ from conftest import USER_ENV, Install
 from local_mcp_core.build import build_installer
 
 PORT = 51234
-INITIALIZE = (
-    b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25",'
-    b'"capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}\n'
-)
 
 
 @pytest.fixture(scope="session")
@@ -166,10 +163,41 @@ def test_a_version_that_fails_its_self_check_is_not_installed(computer, make_pac
     assert computer.served_version() == "1.0.0"
 
 
-def test_a_running_launcher_blocks_install_and_uninstall(computer, make_package):
+def test_a_version_marked_bad_is_not_reported_as_installed(computer, make_package):
+    def mark_bad(version):
+        (computer.root / "state" / "bad").mkdir(parents=True, exist_ok=True)
+        (computer.root / "state" / "bad" / version).touch()
+
+    def reinstall(version):
+        result = computer.install(make_package(version))
+        assert result.returncode == 0, result.stdout
+        return result.stdout
+
+    # With no other version the launcher runs it all the same: installed.
+    mark_bad("1.0.0")
+    assert "故障" not in reinstall("1.0.0")
+    assert computer.versions() == ["1.0.0"]
+    assert computer.served_version() == "1.0.0"
+
+    # Marked bad by an update that failed, so not installed: the one that works is kept.
+    mark_bad("1.1.0")
+    output = reinstall("1.1.0")
+    assert "1.1.0 在這台電腦上已標記為故障" in output and "開發者" in output
+    assert "Black Box 1.0.0" in output
+    assert computer.versions() == ["1.0.0"]
+
+    # Installed, then rolled back.
+    reinstall("1.2.0")
+    mark_bad("1.2.0")
+    output = reinstall("1.2.0")
+    assert "1.2.0 在這台電腦上已標記為故障" in output and "Black Box 1.0.0" in output
+    assert computer.served_version() == "1.0.0"
+
+
+def test_a_running_launcher_blocks_install_and_uninstall(computer, make_package, initialize):
     assert computer.install(make_package()).returncode == 0
     process = computer.popen(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    process.stdin.write(INITIALIZE)
+    process.stdin.write(json.dumps(initialize).encode() + b"\n")
     process.stdin.flush()
     assert process.stdout.readline()  # the launcher has read its script and the server serves
     script = computer.root / "launcher" / "launcher.py"
@@ -201,8 +229,11 @@ def test_uninstall_keeps_settings_and_data_unless_purged(computer, make_package)
     assert (computer.root / "data" / "file.txt").is_file()
     assert not computer.shortcut.exists()
 
-    # Installing again brings it back with what was kept.
-    assert computer.install(make_package()).returncode == 0
+    # Installing again brings it back with what was kept; a port that is none is not shown.
+    (computer.root / "config" / "config.toml").write_text("[core]\nhttp_port = 70000\n", "utf-8")
+    again = computer.install(make_package())
+    assert again.returncode == 0, again.stdout
+    assert f"http://127.0.0.1:{PORT}/mcp" in again.stdout
     assert computer.served_version() == "1.0.0"
 
     result = computer.run(computer.root / "uninstall.cmd", "--purge")

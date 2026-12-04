@@ -9,35 +9,30 @@ import sys
 import uvicorn
 
 from . import config, localhost, logs, update
-from .server import build_server, find_project
+from .server import build_server
 from .stdio import exit_now, run_stdio
 
 
 def main(argv: list[str] | None = None) -> None:
+    modes = {
+        "stdio": (serve_stdio, "serve over stdio (default)"),
+        "http": (serve_http, "serve Streamable HTTP on localhost"),
+        # Dependencies, settings and tools. Never mark_ready(): nothing may write `data`.
+        "self-check": (build_server, "load the server, then exit without serving"),
+        # Run by an older, updating version before it activates this one.
+        "check-update-source": (update.query_own_source, argparse.SUPPRESS),
+    }
     parser = argparse.ArgumentParser(prog="local-mcp")
     transport = parser.add_mutually_exclusive_group()
-    transport.add_argument("--stdio", action="store_true", help="serve over stdio (default)")
-    transport.add_argument("--http", action="store_true", help="serve Streamable HTTP on localhost")
-    transport.add_argument(
-        "--self-check", action="store_true", help="load the server, then exit without serving"
-    )
-    # Run by an older, updating version before it activates this one.
-    transport.add_argument("--check-update-source", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    project_dir = find_project()
-    mode = "self-check" if args.self_check else "http" if args.http else "stdio"
-    if args.check_update_source:
-        mode = "check-update-source"
+    for mode, (_, text) in modes.items():
+        transport.add_argument(
+            f"--{mode}", dest="mode", action="store_const", const=mode, help=text
+        )
+    parser.set_defaults(mode="stdio")
+    mode = parser.parse_args(argv).mode
+    project_dir = config.find_project()
     with logs.session(project_dir, mode):
-        if args.self_check:
-            # Dependencies, settings and tools. Never mark_ready(): nothing may write `data`.
-            build_server(project_dir)
-        elif args.check_update_source:
-            update.query_own_source(project_dir)
-        elif args.http:
-            serve_http(project_dir)
-        else:
-            serve_stdio(project_dir)
+        modes[mode][0](project_dir)
 
 
 def serve_stdio(project_dir):
