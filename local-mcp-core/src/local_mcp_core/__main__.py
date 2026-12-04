@@ -8,6 +8,7 @@ import uvicorn
 
 from . import config, logs
 from .server import build_server, find_project
+from .stdio import run_stdio
 
 HOST = "127.0.0.1"
 
@@ -37,7 +38,7 @@ def serve_stdio(project_dir):
     )
     mcp = build_server(project_dir)
     config.mark_ready()
-    mcp.run()
+    run_stdio(mcp)
 
 
 def serve_http(project_dir):
