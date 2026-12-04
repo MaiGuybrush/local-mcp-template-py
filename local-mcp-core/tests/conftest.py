@@ -54,6 +54,7 @@ def project(tmp_path, monkeypatch, port):
     (tmp_path / "unlisted_tools.py").write_text(UNLISTED, encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.delenv("LOCAL_MCP_HOME", raising=False)
     monkeypatch.delitem(sys.modules, "sample_tools", raising=False)
     monkeypatch.chdir(tmp_path)
     return tmp_path
