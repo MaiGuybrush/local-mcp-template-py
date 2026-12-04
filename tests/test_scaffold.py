@@ -1,0 +1,264 @@
+"""Scaffold and template update, run the way a developer runs them.
+
+uv run --no-project --python 3.12 --with "copier>=9.19" --with pytest pytest tests
+
+The template under test is a temp git repo made from the working tree, holding the template
+and the core package like the real one. Its copier.yml points the core package at that repo,
+so the generated project depends on the core through the same git + tag + subdirectory form as in
+production, without any published tag.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[1]
+PUBLIC_REPO = "https://github.com/MaiGuybrush/local-mcp-template-py.git"
+UV = os.environ.get("UV") or shutil.which("uv")
+
+
+def version_of(package: Path) -> str:
+    return tomllib.loads((package / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+
+
+def run(*command, cwd, check=True):
+    # Drop the venv this test runs in: uv must use the generated project's own.
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    result = subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if check:
+        assert result.returncode == 0, f"{command}\n{result.stdout}\n{result.stderr}"
+    return result
+
+
+def commit(repo: Path, message: str):
+    run("git", "add", "-A", cwd=repo)
+    run("git", "commit", "-q", "-m", message, cwd=repo)
+
+
+@pytest.fixture(autouse=True)
+def isolated_user_settings(tmp_path, monkeypatch):
+    """Neither the developer's copier defaults nor git identity may influence a test."""
+    settings = tmp_path / "copier-settings.yml"
+    settings.write_text("{}\n", "utf-8")
+    monkeypatch.setenv("COPIER_SETTINGS_PATH", str(settings))
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.invalid")
+
+
+@pytest.fixture
+def template(tmp_path) -> Path:
+    repo = tmp_path / "template-repo"
+    ignore = shutil.ignore_patterns(".venv", "__pycache__", ".*_cache", "dist", "tests")
+    shutil.copytree(ROOT / "template", repo / "template")
+    shutil.copytree(ROOT / "local-mcp-core", repo / "local-mcp-core", ignore=ignore)
+    questions = (ROOT / "copier.yml").read_text("utf-8")
+    assert f"default: {PUBLIC_REPO}" in questions
+    (repo / "copier.yml").write_text(questions.replace(PUBLIC_REPO, repo.as_uri()), "utf-8")
+    run("git", "init", "-q", cwd=repo)
+    commit(repo, "template")
+    # Template tags annotated, core tags lightweight: see README.md.
+    run("git", "tag", "-a", "v0.0.1", "-m", "v0.0.1", cwd=repo)
+    run("git", "tag", f"core-v{version_of(repo / 'local-mcp-core')}", cwd=repo)
+    return repo
+
+
+def copier(*args, cwd, check=True):
+    return run(sys.executable, "-m", "copier", *args, cwd=cwd, check=check)
+
+
+def scaffold(template: Path, check=True, **answers):
+    """`copier copy`."""
+    answers = {"project_name": "my-tools", "owner": "dev", **answers}
+    destination = template.parent / "generated"
+    data = [arg for name, value in answers.items() for arg in ("-d", f"{name}={value}")]
+    result = copier(
+        "copy", "--defaults", *data, str(template), str(destination),
+        cwd=template.parent, check=check,
+    )  # fmt: skip
+    return destination, result
+
+
+def check_project(project: Path):
+    """What a developer does first: install, test, lint."""
+    run(UV, "run", "pytest", "-q", cwd=project)
+    run(UV, "run", "ruff", "check", ".", cwd=project)
+    run(UV, "run", "ruff", "format", "--check", ".", cwd=project)
+
+
+def test_generated_project_passes_its_tests(template):
+    project, _ = scaffold(template)
+
+    check_project(project)
+    pyproject = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
+    assert pyproject["project"]["name"] == "my-tools"
+    assert pyproject["project"]["requires-python"] == "==3.12.*"
+    assert pyproject["tool"]["local-mcp"] == {
+        "register": "my_tools.tools:register",
+        "display-name": "my-tools",
+        "department-folder": "CIM-MCP",
+    }
+    assert pyproject["tool"]["uv"]["sources"] == {
+        "local-mcp-core": {
+            "git": template.as_uri(),
+            "subdirectory": "local-mcp-core",
+            "tag": f"core-v{version_of(ROOT / 'local-mcp-core')}",
+        }
+    }
+
+
+@pytest.fixture
+def internal_package(tmp_path) -> str:
+    """A stand-in for the internal package, declaring the core by name and version range only."""
+    repo = tmp_path / "internal-repo"
+    (repo / "src" / "mcp_update_appmanager").mkdir(parents=True)
+    (repo / "src" / "mcp_update_appmanager" / "__init__.py").write_text("", "utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "mcp-update-appmanager"\nversion = "1.0.0"\n'
+        'dependencies = ["local-mcp-core>=0.1,<1"]\n'
+        '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n',
+        "utf-8",
+    )
+    run("git", "init", "-q", cwd=repo)
+    commit(repo, "package")
+    run("git", "tag", "v1.0.0", cwd=repo)
+    return f"{repo.as_uri()}@v1.0.0"
+
+
+def test_generated_project_with_the_internal_package(template, internal_package):
+    # The default can come from the developer's copier settings.yml instead of being typed.
+    Path(os.environ["COPIER_SETTINGS_PATH"]).write_text(
+        f"defaults:\n  internal_package_url: {internal_package}\n", "utf-8"
+    )
+
+    project, _ = scaffold(template)
+
+    check_project(project)
+    run(UV, "run", "python", "-c", "import mcp_update_appmanager", cwd=project)
+
+
+def answers_of(project: Path) -> dict[str, str]:
+    lines = (project / ".copier-answers.yml").read_text("utf-8").splitlines()
+    return dict(line.split(": ", 1) for line in lines if not line.startswith("#"))
+
+
+def port_of(project: Path) -> int:
+    return tomllib.loads((project / "config.default.toml").read_text("utf-8"))["core"]["http_port"]
+
+
+def test_asks_seven_questions_and_presets_no_host_address(template):
+    project, result = scaffold(template)
+
+    answers = answers_of(project)
+    port = int(answers.pop("http_port"))
+    assert port == port_of(project)
+    assert 49152 <= port <= 65535
+    assert {name for name in answers if not name.startswith("_")} == {
+        "project_name",
+        "package_name",
+        "description",
+        "display_name",
+        "upload_host",
+        "owner",
+        "internal_package_url",
+    }
+    assert answers["upload_host"] == answers["internal_package_url"] == "''"
+    urls = [
+        url
+        for path in project.rglob("*")
+        if path.is_file() and path.name != ".copier-answers.yml"
+        for url in re.findall(r"""[a-z+]+://[^\s"']+""", path.read_text("utf-8"))
+    ]
+    assert urls == [template.as_uri()]  # the core package, rewritten by the fixture
+    message = result.stdout + result.stderr
+    assert "git init" in message
+    assert "git commit" in message
+
+
+def test_free_text_answers_reach_the_project_unharmed(template):
+    text = 'Say "hi" to C:\\tools, 中文說明'
+
+    project, _ = scaffold(
+        template, package_name="other_pkg", description=text, display_name=f"<{text}>"
+    )
+
+    pyproject = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
+    assert pyproject["project"]["description"] == text
+    assert pyproject["tool"]["local-mcp"]["display-name"] == f"<{text}>"
+    assert pyproject["tool"]["local-mcp"]["register"] == "other_pkg.tools:register"
+    assert (project / "src" / "other_pkg" / "tools" / "hello.py").is_file()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"project_name": "My Tools"},
+        {"project_name": "my_tools"},
+        {"package_name": "my-tools"},
+        {"owner": " "},
+        {"internal_package_url": "https://example.invalid/repo.git"},  # no version tag
+    ],
+)
+def test_rejects_unusable_answers(template, bad):
+    project, result = scaffold(template, check=False, **bad)
+
+    assert result.returncode != 0
+    assert next(iter(bad)) in result.stdout + result.stderr
+    assert not (project / "pyproject.toml").exists()
+
+
+def test_copier_update_merges_a_template_change(template):
+    project, _ = scaffold(template)
+    port = port_of(project)
+    run("git", "init", "-q", cwd=project)
+    run("git", "config", "core.autocrlf", "true", cwd=project)  # the Git for Windows default
+    commit(project, "scaffold")
+    # A later checkout, e.g. a clone on another machine: line endings now come from git.
+    for name in run("git", "ls-files", cwd=project).stdout.splitlines():
+        (project / name).unlink()
+    run("git", "checkout", "--", ".", cwd=project)
+    # The developer's own work, in one place close to what the template is about to change.
+    tools = project / "src" / "my_tools" / "tools" / "__init__.py"
+    tools.write_text(tools.read_text("utf-8") + "# the developer's own line\n", "utf-8")
+    manifest = project / "pyproject.toml"
+    manifest.write_text(manifest.read_text("utf-8").replace('"ruff"]', '"ruff", "mypy"]'), "utf-8")
+    commit(project, "my work")
+
+    # A new template release: a changed file and a raised core package tag.
+    ignore = template / "template" / ".gitignore"
+    ignore.write_text(ignore.read_text("utf-8") + "new-in-template/\n", "utf-8")
+    questions = (template / "copier.yml").read_text("utf-8")
+    current = f"default: core-v{version_of(ROOT / 'local-mcp-core')}"
+    assert current in questions
+    (template / "copier.yml").write_text(
+        questions.replace(current, "default: core-v9.0.0"), "utf-8"
+    )
+    commit(template, "release")
+    run("git", "tag", "-a", "v0.0.2", "-m", "v0.0.2", cwd=template)
+    run("git", "tag", "core-v9.0.0", cwd=template)
+
+    copier("update", "--defaults", cwd=project)
+
+    assert "new-in-template/" in (project / ".gitignore").read_text("utf-8")
+    assert "# the developer's own line" in tools.read_text("utf-8")
+    assert "<<<<<<<" not in manifest.read_text("utf-8")
+    pyproject = tomllib.loads(manifest.read_text("utf-8"))
+    assert pyproject["tool"]["uv"]["sources"]["local-mcp-core"]["tag"] == "core-v9.0.0"
+    assert pyproject["dependency-groups"]["dev"] == ["pytest>=8", "ruff", "mypy"]
+    assert port_of(project) == port
+    # The template tag is recorded, not the core tag sitting on the same commit.
+    assert answers_of(project)["_commit"] == "v0.0.2"
