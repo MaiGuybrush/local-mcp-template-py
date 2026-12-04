@@ -46,5 +46,5 @@ uv run --directory local-mcp-core pytest
 
 - 核心套件每次發版，同一次模版發版要更新 `copier.yml` 的 `core_tag`。
 - 模版 tag `v<版本>` 用 annotated tag（`git tag -a`），核心套件 tag `core-v<版本>` 用 lightweight tag。兩者落在同一 commit 時，反過來做會讓產出專案把 `core-v*` 記成模版版本。
-- `example/` 與 `template/` 有同一批產出專案檔案，改一邊要同步另一邊。
+- `example/` 與 `template/` 有同一批產出專案檔案，改一邊要同步另一邊。例外：`upload_dist.sh` 只在 `template/`（範例專案沒有內部套件）。
 - `local-mcp-core/tests/blackbox/launcher_0_1_0.py` 是舊啟動器樣本。`core-v0.1.0` 發版前啟動器若有改動要重新複製；發版後不再修改。

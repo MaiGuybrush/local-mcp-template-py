@@ -8,12 +8,15 @@ so the generated project depends on the core through the same git + tag + subdir
 production, without any published tag.
 """
 
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -121,12 +124,26 @@ def test_generated_project_passes_its_tests(template):
     }
 
 
+# The upload command `upload_dist.sh` calls, recording what it was given.
+FAKE_UPLOAD = """import json
+import os
+import sys
+
+if __name__ == "__main__":
+    record = {"args": sys.argv[1:], "key": os.environ.get("MCP_UPLOAD_KEY")}
+    with open("upload-record.json", "w", encoding="utf-8") as file:
+        json.dump(record, file)
+    sys.exit(int(os.environ.get("FAKE_UPLOAD_EXIT", "0")))
+"""
+
+
 @pytest.fixture
 def internal_package(tmp_path) -> str:
     """A stand-in for the internal package, declaring the core by name and version range only."""
     repo = tmp_path / "internal-repo"
     (repo / "src" / "mcp_update_appmanager").mkdir(parents=True)
     (repo / "src" / "mcp_update_appmanager" / "__init__.py").write_text("", "utf-8")
+    (repo / "src" / "mcp_update_appmanager" / "upload.py").write_text(FAKE_UPLOAD, "utf-8")
     (repo / "pyproject.toml").write_text(
         '[project]\nname = "mcp-update-appmanager"\nversion = "1.0.0"\n'
         'dependencies = ["local-mcp-core>=0.1,<1"]\n'
@@ -262,3 +279,100 @@ def test_copier_update_merges_a_template_change(template):
     assert port_of(project) == port
     # The template tag is recorded, not the core tag sitting on the same commit.
     assert answers_of(project)["_commit"] == "v0.0.2"
+
+
+def upload_dist(project: Path, **env):
+    """`upload_dist.sh` in Git Bash (not WSL's bash), started from outside the project."""
+    git = Path(run("git", "--exec-path", cwd=project).stdout.strip()).parents[2]
+    drop = ("VIRTUAL_ENV", "INSTALLER_DIR", "INSTALLER_KEEP", "MCP_UPLOAD_KEY")
+    environment = {k: v for k, v in os.environ.items() if k.upper() not in (*drop, "PATH")}
+    path = os.pathsep.join([str(Path(UV).parent), os.environ["PATH"]])
+    return subprocess.run(
+        [git / "bin" / "bash.exe", (project / "upload_dist.sh").as_posix()],
+        cwd=project.parent,
+        env={**environment, "PATH": path, **env},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def local_settings(project: Path, *lines: str):
+    # CRLF, as a Windows editor saves it.
+    text = "".join(f"{line}\r\n" for line in lines)
+    (project / "upload_dist.local.env").write_bytes(text.encode("utf-8"))
+
+
+def test_upload_dist_builds_and_uploads(template, internal_package, tmp_path):
+    owner = "Team O'Neil $HOME"
+    project, _ = scaffold(
+        template,
+        owner=owner,
+        upload_host="upload.example.invalid:8080",
+        internal_package_url=internal_package,
+    )
+    assert b"\r" not in (project / "upload_dist.sh").read_bytes()
+    shared = tmp_path / "shared folder 共用"
+    shared.mkdir()
+    older = [f"my-tools-{v}-installer.zip" for v in ("0.0.2", "0.0.9", "0.0.10")]
+    other = "my-tools-extra-0.0.1-installer.zip"  # another project in the same folder
+    for name in [*older, other]:
+        (shared / name).write_bytes(b"old")
+    local_settings(project, f"INSTALLER_DIR='{shared}'", "MCP_UPLOAD_KEY='write-key'")
+
+    result = upload_dist(project)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "write-key" not in result.stdout + result.stderr
+    package = project / "dist" / "my-tools-0.1.0-win-amd64.zip"
+    sidecar = package.with_name(package.name + ".sha256")
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    assert sidecar.read_bytes() == f"{digest}  {package.name}\n".encode()
+    with zipfile.ZipFile(package) as zipped:
+        names = zipped.namelist()
+    assert {"pyproject.toml", "config.default.toml", "runtime/python.exe"} <= set(names)
+    assert "healthy" not in names
+    # The newest 3 versions of this project, by number; nobody else's files.
+    installer = "my-tools-0.1.0-installer.zip"
+    assert {p.name for p in shared.iterdir()} == {installer, older[1], older[2], other}
+    record = json.loads((project / "upload-record.json").read_text("utf-8"))
+    assert record["key"] == "write-key"
+    args = record["args"]
+    assert args[:-2] == [
+        *("--app", "my-tools", "--version", "0.1.0", "--owner", owner),
+        *("--host", "upload.example.invalid:8080"),
+    ]
+    # Relative to the command's working directory, the project.
+    assert [(project / a).resolve() for a in args[-2:]] == [package, sidecar]
+
+    # Again, same version: everything is overwritten. No key now, and keep only 1.
+    local_settings(project, f"INSTALLER_DIR='{shared}'", "INSTALLER_KEEP=1")
+
+    result = upload_dist(project, FAKE_UPLOAD_EXIT="7")
+
+    assert result.returncode == 7, result.stdout + result.stderr  # the upload command's own
+    assert {p.name for p in shared.iterdir()} == {installer, other}
+    assert json.loads((project / "upload-record.json").read_text("utf-8"))["key"] is None
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    assert sidecar.read_text("utf-8").split() == [digest, package.name]
+
+
+def test_upload_dist_says_what_is_missing(template, tmp_path):
+    project, _ = scaffold(template)
+    assert "UPLOAD_HOST=''" in (project / "upload_dist.sh").read_text("utf-8")
+
+    result = upload_dist(project)
+
+    assert result.returncode != 0
+    assert "set INSTALLER_DIR" in result.stderr
+
+    local_settings(project, f"INSTALLER_DIR='{tmp_path / 'shared'}'")
+
+    result = upload_dist(project)
+
+    assert result.returncode != 0
+    assert "the internal package mcp-update-appmanager is not installed" in result.stderr
+    assert "internal_package_url" in result.stderr
+    assert not (project / "dist").exists()  # stopped before testing and building
+    assert not (tmp_path / "shared").exists()
