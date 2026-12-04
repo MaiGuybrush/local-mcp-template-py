@@ -7,6 +7,7 @@ the matching __pycache__ entry.
 """
 
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -61,6 +62,27 @@ def register(mcp):
     def slow() -> None:
         print("slow started", flush=True)
         time.sleep(10)
+
+    @mcp.tool()
+    def die() -> None:
+        os._exit(7)
+
+
+# Broken or sluggish versions: `add_version(..., register="register_crash")` and so on.
+def register_crash(mcp):
+    print("loading, then crashing", flush=True)
+    time.sleep(0.5)
+    raise RuntimeError("broken on purpose")
+
+
+def register_hang(mcp):
+    print("loading, then hanging", flush=True)
+    time.sleep(60)
+
+
+def register_slowly(mcp):
+    time.sleep(3)
+    register(mcp)
 """
 
 # A user computer: no Python on PATH, and variables that would derail a non-isolated interpreter.
@@ -103,18 +125,46 @@ class Install:
         self.cwd.mkdir()
         (self.cwd / "pyproject.toml").write_text("not even toml", encoding="utf-8")
 
-    def add_version(self, version: str) -> Path:
-        """Copy the built package in as `versions\\<version>`, on a free HTTP port."""
+    def add_version(self, version: str, register: str = "register", core: str = "") -> Path:
+        """Copy the built package in as `versions\\<version>`, on a free HTTP port.
+
+        `register` names the hook in the black-box tools; `core` adds lines to `[core]`.
+        """
         target = self.root / "versions" / version
         shutil.copytree(self.package, target)
         pyproject = target / "pyproject.toml"
         text = pyproject.read_text(encoding="utf-8")
         pyproject.write_text(text.replace('"1.0.0"', f'"{version}"'), encoding="utf-8")
+        self.set_register(version, register)
         self.port = free_port()
         (target / "config.default.toml").write_text(
-            f"[core]\nhttp_port = {self.port}\n", encoding="utf-8"
+            f"[core]\nhttp_port = {self.port}\n{core}\n", encoding="utf-8"
         )
         return target
+
+    def set_register(self, version: str, register: str) -> None:
+        pyproject = self.root / "versions" / version / "pyproject.toml"
+        text = pyproject.read_text(encoding="utf-8")
+        text = re.sub(r'(register = "blackbox_mcp:)\w+', rf"\g<1>{register}", text)
+        pyproject.write_text(text, encoding="utf-8")
+
+    def run(self, *args: str) -> subprocess.CompletedProcess:
+        """One whole start through the launcher, for a client that has nothing to say."""
+        pipe = subprocess.PIPE
+        process = self.popen(*args, stdin=subprocess.DEVNULL, stdout=pipe, stderr=pipe)
+        out, err = process.communicate(timeout=60)
+        return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+
+    # What the launcher goes by and leaves behind. Installed launchers freeze these names.
+    def healthy(self, version: str) -> bool:
+        return (self.root / "versions" / version / "healthy").is_file()
+
+    def failures(self, version: str) -> int:
+        path = self.root / "state" / "failed" / version
+        return len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
+
+    def bad(self, version: str) -> bool:
+        return (self.root / "state" / "bad" / version).is_file()
 
     def command(self, *args: str) -> list[str]:
         """The fixed command a user registers in the MCP client."""

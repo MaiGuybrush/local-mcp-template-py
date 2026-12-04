@@ -1,10 +1,12 @@
 # Default settings of this version. A user overrides single values in `config\config.toml`;
-# an override of a key not listed here is ignored ([core] log_* keys always exist).
+# an override of a key not listed here is ignored ([core] log_* and ready_* keys always exist).
 # Only add keys: never give an existing one a new meaning.
 
 [core]
 # HTTP mode listens on 127.0.0.1 at this port.
 http_port = 52817
+# A new version not ready to serve within this many seconds is replaced by the previous one.
+ready_timeout_seconds = 15
 # Logs: one file per process. DEBUG, INFO, WARNING or ERROR.
 log_level = "INFO"
 log_max_bytes = 10485760

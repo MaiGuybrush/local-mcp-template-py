@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 # Beneath every project's defaults, so a project need not list what it does not change.
 CORE_DEFAULTS = {
     "core": {
+        "ready_timeout_seconds": 15,  # read by the launcher too
         "log_level": "INFO",
         "log_max_bytes": 10 * 1024 * 1024,
         "log_backup_count": 3,
@@ -113,9 +114,13 @@ def use(project_dir: Path) -> dict:
 def mark_ready() -> None:
     """Loading is over and requests are about to be served: `data_dir()` works from here.
 
+    Installed, this also writes the health marker: the launcher waits for it, and never rolls
+    back a version that has it. So call this before reading stdin or listening.
     A self-check loads a server without ever calling this.
     """
     global _ready
+    if version_dir := _installed_version_dir():
+        (version_dir / "healthy").touch()  # name frozen: installed launchers look for it
     _ready = True
 
 
