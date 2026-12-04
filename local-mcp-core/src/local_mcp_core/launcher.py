@@ -26,6 +26,8 @@ RESTART_EXIT = 11  # localhost.RESTART_EXIT
 # A client killing the whole process tree may take the server first: wait this long, so that it
 # takes the launcher too before anything is held against the version.
 KILL_GRACE = 0.2
+# A longer step between two looks at the clock means the computer slept: not counted.
+MAX_STEP = 1.0
 
 
 def versions():
@@ -94,10 +96,13 @@ def run(version, can_fall_back):
     python = version / "runtime/python.exe"
     child = subprocess.Popen([python, "-m", "local_mcp_core", *sys.argv[1:]])
     # With nothing to fall back to, killing a slow start would help nobody.
-    deadline = time.monotonic() + (ready_timeout(version) if can_fall_back else math.inf)
-    while not healthy.is_file() and child.poll() is None and time.monotonic() < deadline:
+    remaining = ready_timeout(version) if can_fall_back else math.inf
+    last = time.monotonic()
+    while not healthy.is_file() and child.poll() is None and remaining > 0:
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(0.05)
+        now = time.monotonic()
+        remaining, last = remaining - min(now - last, MAX_STEP), now
     if healthy.is_file():
         return child.wait(), False
     reason = f"exit code {child.returncode}"

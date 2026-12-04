@@ -29,6 +29,7 @@ from .install import (
     SELF_CHECK_TIMEOUT,
     VERSION,
     Layout,
+    communicate_awake,
     installed,
     own_code,
     rename_when_free,
@@ -207,7 +208,7 @@ def _run_new(version_dir: Path, layout: Layout, flag: str) -> str | None:
         )
         win32job.AssignProcessToJobObject(job, int(child._handle))
         try:
-            output = child.communicate(timeout=SELF_CHECK_TIMEOUT)[0]
+            output = communicate_awake(child, SELF_CHECK_TIMEOUT)
         except subprocess.TimeoutExpired:
             child.kill()
             child.communicate()

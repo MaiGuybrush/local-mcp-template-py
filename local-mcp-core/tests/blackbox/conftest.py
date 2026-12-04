@@ -82,6 +82,7 @@ def register_hang(mcp):
 
 
 def register_slowly(mcp):
+    print("loading slowly", flush=True)
     time.sleep(3)
     register(mcp)
 """

@@ -1,5 +1,6 @@
 """A version that fails before it serves is replaced by the previous one, unnoticed."""
 
+import ctypes
 import json
 import re
 import socket
@@ -188,3 +189,33 @@ def test_http_mode_falls_back_too(install, wait_for_port):
 
     assert anyio.run(served) == "1.0.0"
     assert install.failures("1.1.0") == 1
+
+
+def set_suspended(pid: int, suspended: bool) -> None:
+    """Freeze or thaw one process: what its clock sees when the computer sleeps and wakes."""
+    kernel32, ntdll = ctypes.windll.kernel32, ctypes.windll.ntdll
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel32.OpenProcess(0x0800, False, pid))  # PROCESS_SUSPEND_RESUME
+    assert handle.value, ctypes.WinError()
+    try:
+        change = ntdll.NtSuspendProcess if suspended else ntdll.NtResumeProcess
+        assert change(handle) == 0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def test_time_asleep_does_not_count_against_the_ready_limit(install, two_versions, initialize):
+    two_versions("register_slowly", core="ready_timeout_seconds = 15")
+    process, send = start_raw(install)
+    wait_for_line(process.stderr, b"loading slowly")
+    (log,) = (install.root / "logs").glob("*.log")
+    (server,) = map(int, re.findall(r"pid=(\d+)", log.read_text(encoding="utf-8")))
+    for pid in (process.pid, server):
+        set_suspended(pid, True)
+    time.sleep(20)  # longer than the limit
+    set_suspended(process.pid, False)
+    time.sleep(1)  # the launcher looks at its clock while the server is still not ready
+    set_suspended(server, False)
+    send(**initialize)
+    assert json.loads(process.stdout.readline())["result"]["serverInfo"]["version"] == "1.1.0"
+    assert install.failures("1.1.0") == 0

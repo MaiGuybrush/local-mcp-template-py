@@ -139,16 +139,32 @@ def own_code(version_dir: Path, layout: Layout, flag: str) -> dict:
     }
 
 
+def communicate_awake(child: subprocess.Popen, seconds: float) -> bytes | None:
+    """`child.communicate()`, giving up after `seconds` in which the computer was awake."""
+    last = time.monotonic()
+    while True:
+        try:
+            return child.communicate(timeout=1)[0]
+        except subprocess.TimeoutExpired:
+            # A step much longer than the wait means the computer slept: not counted.
+            now = time.monotonic()
+            seconds, last = seconds - min(now - last, 2), now
+            if seconds <= 0:
+                raise
+
+
 def self_check(version_dir: Path, layout: Layout, log: Path) -> None:
     """Load dependencies, read settings and register tools with that version. Writes no data."""
     with log.open("ab") as output:
-        subprocess.run(
-            **own_code(version_dir, layout, "--self-check"),
-            stdout=output,
-            stderr=output,
-            timeout=SELF_CHECK_TIMEOUT,
-            check=True,
-        )
+        command = own_code(version_dir, layout, "--self-check")
+        with subprocess.Popen(**command, stdout=output, stderr=output) as child:
+            try:
+                communicate_awake(child, SELF_CHECK_TIMEOUT)
+            except BaseException:
+                child.kill()
+                raise
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, command["args"])
 
 
 @contextlib.contextmanager
