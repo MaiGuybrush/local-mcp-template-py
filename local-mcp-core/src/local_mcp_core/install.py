@@ -185,9 +185,14 @@ def install(root: Path, project: dict, defaults: dict, shortcut_dir: Path, log: 
     if added:
         running = add_version(root, version, log)
     else:
-        # What the launcher will run: versions marked bad are passed over.
-        good = [path for path in present if not (root / "state" / "bad" / path.name).exists()]
-        running = (good or present)[0]
+        # What the launcher will run: it passes over a version marked bad unless that version
+        # has been healthy once.
+        usable = [
+            path
+            for path in present
+            if (path / "healthy").is_file() or not (root / "state" / "bad" / path.name).is_file()
+        ]
+        running = (usable or present)[0]
         self_check(running, root, log)
 
     command = f"{launcher / 'python.exe'} {launcher / 'launcher.py'}"
@@ -235,7 +240,8 @@ def main() -> int:
         print("\n啟動器正在使用中，沒有做任何變更。")
         print("請先完全關閉 OpenWork（以及 HTTP 模式的視窗），再執行一次 install.cmd。")
         return 1
-    except Exception:
+    # Whatever goes wrong, the user gets plain words and a log file, not a traceback.
+    except Exception:  # noqa: BLE001
         with log.open("a", encoding="utf-8") as output:
             output.write(traceback.format_exc())
         print("\n安裝沒有成功。請把下面這個 log 檔傳給開發者：\n")

@@ -122,6 +122,7 @@ def test_self_check_loads_the_server_and_exits_without_writing_data(project):
 
 def test_self_check_fails_when_the_server_cannot_load(project):
     (project / "config.default.toml").write_text("not toml", encoding="utf-8")
-    result = subprocess.run(COMMAND + ["--self-check"], capture_output=True, timeout=60)
+    command = COMMAND + ["--self-check"]
+    result = subprocess.run(command, check=False, capture_output=True, timeout=60)
     assert result.returncode == 1
     assert b"TOMLDecodeError" in result.stderr

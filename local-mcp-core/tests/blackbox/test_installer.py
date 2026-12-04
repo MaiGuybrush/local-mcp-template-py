@@ -67,6 +67,7 @@ class Computer(Install):
     def run(self, script, *args) -> subprocess.CompletedProcess:
         return subprocess.run(
             [str(script), *args],
+            check=False,
             env=self.env,
             cwd=self.cwd,
             stdin=subprocess.DEVNULL,  # `pause` returns at once
@@ -108,7 +109,8 @@ def test_first_install(computer, make_package):
     assert " ".join(computer.command()) in result.stdout
     assert f"http://127.0.0.1:{PORT}/mcp" in result.stdout
     assert computer.versions() == ["1.0.0"]
-    # The self-check ran, and wrote no data.
+    # The self-check ran, wrote no data and did not vouch for the version's health.
+    assert not (computer.root / "versions" / "1.0.0" / "healthy").exists()
     logs = "".join(p.read_text("utf-8", "replace") for p in (computer.root / "logs").glob("*.log"))
     assert "mode=self-check" in logs
     assert not (computer.root / "data").exists()
