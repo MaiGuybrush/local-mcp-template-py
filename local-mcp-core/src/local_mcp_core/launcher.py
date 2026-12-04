@@ -1,13 +1,10 @@
-"""The launcher: run the newest installed version with the same arguments and std handles, and
-run the one before it, at once, if that one fails before it is ready. stdout belongs to MCP.
-
-Installed once as `<root>\\launcher\\launcher.py` and never updated: standard library only, one
-file. What it relies on is frozen: the layout, `python.exe -m local_mcp_core <args>`, and
-    versions\\<v>\\healthy   written by the server just before it serves: never rolled back after
-    state\\failed\\<v>       one line per start that failed before that
-    state\\bad\\<v>          written at the second failure: not run while another version can be
-    [core] ready_timeout_seconds   version's config.default.toml, or the user's config.toml
-    exit code PORT_BUSY      not the version's fault
+"""The launcher: run the newest installed version, or the one before it if that one fails before
+it is ready. stdout belongs to MCP. Installed once and never updated: standard library only, one
+file. Frozen with it: the layout, `python.exe -m local_mcp_core <args>`, exit code
+PORT_BUSY_EXIT, `[core] ready_timeout_seconds` (default and override settings), and
+    versions\\<v>\\healthy  written by the server just before it serves: never rolled back after
+    state\\failed\\<v>      one line per start that failed before that
+    state\\bad\\<v>         written at the second failure: not run while another version can be
 """
 
 import contextlib
@@ -24,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("LOCAL_MCP_HOME") or ROOT).resolve()
-PORT_BUSY = 10
+PORT_BUSY_EXIT = 10  # localhost.PORT_BUSY_EXIT
 # A client killing the whole process tree may take the server first: wait this long, so that it
 # takes the launcher too before anything is held against the version.
 KILL_GRACE = 0.2
@@ -64,7 +61,7 @@ def client_left():
     except OSError:
         return False
     query = ctypes.windll.ntdll.NtQueryInformationFile
-    failed = query(stdin, status, info, ctypes.sizeof(info), 24)
+    failed = query(stdin, status, info, ctypes.sizeof(info), 24)  # fails if it is no pipe
     return not failed and info[8] == 4  # NamedPipeState is FILE_PIPE_CLOSING_STATE
 
 
@@ -72,20 +69,19 @@ def record_failure(version, reason):
     """Count a failed start, mark the version bad at the second, and leave a trace."""
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     message = f"launcher: version {version.name} failed before it was ready: {reason}"
-    state, logs = HOME / "state", HOME / "logs"
     with contextlib.suppress(OSError):
-        (state / "failed").mkdir(parents=True, exist_ok=True)
-        count = state / "failed" / version.name
+        count = HOME / "state/failed" / version.name
+        count.parent.mkdir(parents=True, exist_ok=True)
         with count.open("a", encoding="utf-8") as file:
             file.write(f"{now} {reason}\n")
         if len(count.read_text(encoding="utf-8").splitlines()) >= 2:
-            (state / "bad").mkdir(exist_ok=True)
-            (state / "bad" / version.name).touch()
+            (HOME / "state/bad").mkdir(exist_ok=True)
+            (HOME / "state/bad" / version.name).touch()
             message += "; marked bad"
     with contextlib.suppress(OSError):
-        logs.mkdir(parents=True, exist_ok=True)
-        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-launcher.log"
-        with (logs / name).open("a", encoding="utf-8") as file:
+        (HOME / "logs").mkdir(parents=True, exist_ok=True)
+        log = HOME / "logs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-launcher.log"
+        with log.open("a", encoding="utf-8") as file:
             file.write(f"{now} WARNING {message}\n")
     with contextlib.suppress(OSError):
         print(message, file=sys.stderr, flush=True)
@@ -108,7 +104,7 @@ def run(version, can_fall_back):
         child.kill()
         child.wait()
         reason = "not ready in time"
-    elif child.returncode == PORT_BUSY:
+    elif child.returncode == PORT_BUSY_EXIT:
         return child.returncode, False
     time.sleep(KILL_GRACE)
     # Ready after all (another instance, or just now), or the client gave up: no failure.
