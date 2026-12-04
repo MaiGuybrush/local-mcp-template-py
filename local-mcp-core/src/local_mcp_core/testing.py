@@ -4,6 +4,7 @@ from pathlib import Path
 
 from mcp import Client
 
+from .config import mark_ready
 from .server import build_server
 
 
@@ -13,4 +14,6 @@ def client(project_dir: Path | None = None, **client_options) -> Client:
     `async with client() as c: await c.call_tool("hello", {})`.
     Options are passed to `mcp.Client`, e.g. `mode="legacy"`.
     """
-    return Client(build_server(project_dir), **client_options)
+    server = build_server(project_dir)
+    mark_ready()
+    return Client(server, **client_options)
