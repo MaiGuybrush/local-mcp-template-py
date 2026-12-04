@@ -1,16 +1,16 @@
 """The server entry point: `local-mcp` / `python -m local_mcp_core`."""
 
 import argparse
+import contextlib
 import io
+import logging
 import sys
 
 import uvicorn
 
-from . import config, logs
+from . import config, localhost, logs
 from .server import build_server, find_project
 from .stdio import run_stdio
-
-HOST = "127.0.0.1"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -43,11 +43,15 @@ def serve_stdio(project_dir):
 
 def serve_http(project_dir):
     sys.stdout = sys.stderr
-    app = build_server(project_dir).streamable_http_app(host=HOST)
+    app = localhost.app(build_server(project_dir))
     port = config.current()["core"]["http_port"]
-    config.mark_ready()
-    # Not MCPServer.run(): uvicorn's default logging writes its access log to stdout.
-    uvicorn.run(app, host=HOST, port=port, log_config=None)
+    with localhost.bind(port) as sock:
+        config.mark_ready()  # after the bind: losing the port never counts as ready
+        logging.getLogger(__package__).info("serving http://%s:%d/mcp", localhost.HOST, port)
+        # Not MCPServer.run(): uvicorn's default logging writes its access log to stdout.
+        server = uvicorn.Server(uvicorn.Config(app, log_config=None))
+        with contextlib.suppress(KeyboardInterrupt):
+            server.run(sockets=[sock])
 
 
 if __name__ == "__main__":
