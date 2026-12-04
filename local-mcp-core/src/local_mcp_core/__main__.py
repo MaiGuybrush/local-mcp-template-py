@@ -10,6 +10,7 @@ import uvicorn
 
 from . import config, localhost, logs
 from .server import build_server, find_project
+from .stdio import run_stdio
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -37,7 +38,7 @@ def serve_stdio(project_dir):
     )
     mcp = build_server(project_dir)
     config.mark_ready()
-    mcp.run()
+    run_stdio(mcp)
 
 
 def serve_http(project_dir):
