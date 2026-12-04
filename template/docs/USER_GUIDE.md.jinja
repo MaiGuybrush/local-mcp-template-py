@@ -1,0 +1,75 @@
+# {{ display_name }} 使用說明
+
+這個工具裝在你自己的電腦上，給 MCP client（例如 OpenWork）使用。不需要另外裝 Python 或 git，不需要管理員權限。
+
+## 安裝
+
+1. 取得開發者提供的安裝包 `{{ project_name }}-<版本>-installer.zip`。
+2. **整個解壓縮**（在檔案上按右鍵 →「全部解壓縮」）。不要直接在 zip 裡面執行。
+3. 雙擊解壓出來的 `install.cmd`。
+   - 如果 Windows 跳出 SmartScreen 警告，按「其他資訊」，再按「**仍要執行**」。
+4. 等它跑完，可能要幾分鐘，不要關視窗。
+
+看到「安裝完成」就好了，視窗上會列出下一步。
+
+- 出現「安裝沒有成功」：把視窗上顯示的 log 檔（`install-….log`）傳給開發者。
+- 出現「啟動器正在使用中」：完全關閉 OpenWork 與 HTTP 模式的視窗，再執行一次。
+
+安裝位置是 `%LOCALAPPDATA%\{{ department_folder }}\{{ project_name }}\`（按 `Win+R` 貼上這串即可打開）。
+
+## 註冊到 MCP client（只做一次）
+
+在 MCP client 新增一個**本機** MCP server，貼上安裝完成畫面顯示的那一行指令。它長這樣：
+
+```
+C:\Users\<你的帳號>\AppData\Local\{{ department_folder }}\{{ project_name }}\launcher\python.exe C:\Users\<你的帳號>\AppData\Local\{{ department_folder }}\{{ project_name }}\launcher\launcher.py
+```
+
+如果 client 把「指令」和「參數」分開填：指令填 `python.exe` 的完整路徑，參數填 `launcher.py` 的完整路徑。
+
+之後更新不用重新設定。
+
+如果你的 Windows 帳號名稱含空白，這行指令在部分 client 會失敗，請聯絡開發者。
+
+## HTTP 模式（需要時才用）
+
+一般用上面的指令就好。開發者要你用 HTTP 模式時：
+
+1. 雙擊桌面捷徑「**{{ project_name }} (HTTP)**」。跳出的視窗沒有文字是正常的；**視窗開著的期間才能連線**，關掉視窗就停止。電腦重開後要自己再雙擊一次。
+2. 在 MCP client 新增 URL 型的 MCP server，填安裝完成畫面顯示的 URL，預設是：
+
+   ```
+   http://127.0.0.1:{{ http_port }}/mcp
+   ```
+
+安裝時若說捷徑建立失敗，改執行畫面上顯示的指令（上面那行指令後面加 `--http`）。
+
+視窗一開就關掉，通常是已經開著另一個，或這個埠號被別的程式占用。要換埠號，建立 `%LOCALAPPDATA%\{{ department_folder }}\{{ project_name }}\config\config.toml`，內容如下（換成別的號碼），MCP client 的 URL 也跟著改：
+
+```toml
+[core]
+http_port = 50123
+```
+
+注意：HTTP 模式只有本機能連，但不需要密碼。**同一台電腦上登入的其他帳號也連得到**，多人共用的電腦請留意。
+
+## 更新
+
+自動在背景下載，不用做任何事。（如果開發者說這個工具沒有自動更新，拿到新的安裝包後再安裝一次即可。）
+
+- 一般模式：下次 MCP client 啟動這個工具時用新版（重開 OpenWork 即可）。
+- HTTP 模式：新版下載好、而且一段時間（預設 10 分鐘）沒有人使用後，會自己重啟換版。**之後 MCP client 可能需要手動重新連線一次。**
+
+新版如果啟動不了，會自動退回前一版。工具一直打不開時，重新執行一次安裝包（你的設定與資料會保留），仍不行就把 `logs` 資料夾裡的檔案傳給開發者。
+
+## 解除安裝
+
+1. 完全關閉 OpenWork 與 HTTP 模式的視窗。
+2. 打開安裝位置，雙擊 `uninstall.cmd`。程式與捷徑會刪除，**設定、資料與 log 保留**，之後重裝可以接著用。
+3. **自己到 OpenWork（或其他 MCP client）移除這個 MCP server 的註冊**，解除安裝不會幫你移除。
+
+要連設定、資料與 log 一起刪掉，改在「命令提示字元」執行：
+
+```
+"%LOCALAPPDATA%\{{ department_folder }}\{{ project_name }}\uninstall.cmd" --purge
+```

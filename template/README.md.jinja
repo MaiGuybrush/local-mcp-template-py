@@ -1,0 +1,136 @@
+# {{ project_name }}
+
+{{ description }}
+
+給開發者的文件。這是由模版產生的 MCP server 專案：你只寫 tool，啟動、安裝、自動更新與退版由核心套件 `local-mcp-core` 處理。
+
+- [docs/DEVELOPING.md](docs/DEVELOPING.md)：目錄、設定與資料、模版升級、內部套件、排查。
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md)：給使用者的安裝、註冊與解除安裝說明，連同安裝包一起給使用者。
+
+## 前置
+
+- Windows x64
+- git（含 Git Bash，發布時用）
+- [uv](docs/DEVELOPING.md#前置工具)；Python 3.12 由 uv 取得
+- 可連外網（下載相依套件與 embeddable Python）
+
+第一次：
+
+```powershell
+git init            # 已做過就略過
+uv sync
+git add -A          # uv.lock 一起 commit
+git commit -m "scaffold"
+```
+
+沒有 `git init` 與首次 commit，之後無法模版升級。
+
+## 跑兩種模式
+
+在專案目錄執行：
+
+```powershell
+uv run local-mcp --stdio    # stdio 模式（不帶參數也是 stdio）
+uv run local-mcp --http     # HTTP 模式
+```
+
+stdio 模式等 MCP client 從 stdin 送訊息，stdout 只給 MCP 協定，平常是由 client 啟動，不是手動打。要記訊息用 `logging`。
+
+### HTTP 手動啟動
+
+1. 執行 `uv run local-mcp --http`。主控台沒有訊息是正常的（只有 WARNING 以上會印出），啟動訊息在 `.dev\logs\`。
+2. MCP client 填 URL `http://127.0.0.1:{{ http_port }}/mcp`。埠號是 `config.default.toml` 的 `[core] http_port`，本機可在 `.dev\config\config.toml` 覆寫。
+3. `Ctrl+C` 停止。
+
+埠已被占用時（通常是另一個實例還開著）以結束碼 10 結束，不會自動換埠。
+
+已安裝的 HTTP 模式下載好新版後，連續 `[core] http_idle_restart_seconds` 秒（預設 600）沒有進行中的請求就重啟換版，埠不變。**重啟後 MCP client 可能需要手動重新連線一次。** 從原始碼執行不會自動更新，也不會重啟。
+
+已知限制：HTTP 模式只接受本機連線但不做認證，**同一台電腦上的其他 Windows 帳號也連得到**。
+
+## 測試與 lint
+
+```powershell
+uv run pytest
+uv run ruff check .
+uv run ruff format .
+```
+
+`tests/test_smoke.py` 檢查註冊成功、tool 清單非空、stdio 子行程能完成 `initialize`，不用隨 tool 修改。
+
+## 新增 tool 三步驟
+
+1. 寫函式，例如 `src/{{ package_name }}/tools/add.py`。型別標註與 docstring 會成為 client 看到的 tool 說明：
+
+   ```python
+   def add(a: int, b: int) -> int:
+       """Add two numbers."""
+       return a + b
+   ```
+
+2. 在 `src/{{ package_name }}/tools/__init__.py` 匯入並註冊（不會自動掃描）：
+
+   ```python
+   from .add import add
+   from .hello import hello
+
+
+   def register(mcp):
+       mcp.add_tool(hello)
+       mcp.add_tool(add)
+   ```
+
+3. 寫測試 `tests/test_add.py`，跑 `uv run pytest`：
+
+   ```python
+   import pytest
+   from local_mcp_core import testing
+
+
+   @pytest.mark.anyio
+   async def test_add():
+       async with testing.client() as client:
+           result = await client.call_tool("add", {"a": 1, "b": 2})
+
+       assert result.content[0].text == "3"
+   ```
+
+## 發布
+
+在自己的電腦手動做，沒有 CI。只有一個發布通道。
+
+### 這台電腦的設定（做一次）
+
+在專案目錄建立 `upload_dist.local.env`（已列在 `.gitignore`，不要 commit）。它由 bash 讀取，值用單引號：
+
+```bash
+INSTALLER_DIR='\\<server>\<share>\<folder>'   # 必填：安裝包放哪個共用資料夾
+INSTALLER_KEEP=3                              # 該資料夾保留本專案最近幾版安裝包（預設 3）
+MCP_UPLOAD_KEY='<寫入 key>'                    # 上傳用；沒有就整行不寫
+```
+
+自動更新與上傳需要內部套件，沒設定的專案見 [docs/DEVELOPING.md](docs/DEVELOPING.md#內部套件)。
+
+### 步驟
+
+1. **改版本號**：`pyproject.toml` 的 `version`，只能是點分隔的數字（如 `0.2.0`），且**必須高於更新來源上目前最高的版本**（含已撤回的）。接著 `uv lock`，commit。
+2. **試裝**（建議）：先在自己電腦裝一次安裝包並呼叫 tool，做法見 [docs/DEVELOPING.md](docs/DEVELOPING.md#發布前試裝)。
+3. **跑腳本**：在 Git Bash、專案目錄執行 `bash upload_dist.sh`。它依序：
+   1. 跑測試與 smoke test；
+   2. 在 `dist\` 組版本包 `{{ project_name }}-<版本>-win-amd64.zip` 與 `.sha256`；
+   3. 組安裝包 `{{ project_name }}-<版本>-installer.zip` 放進 `INSTALLER_DIR`，刪掉超過保留數的舊版；
+   4. 上傳版本包與校驗檔。
+
+   中途失敗修好後直接重跑，同版本會覆蓋。安裝包一放進共用資料夾就能被拿去安裝，與是否上架無關。
+4. **確認**：在更新來源（AppManager）查得到這一版，版本包與 `.sha256` 兩個檔案都在。
+5. **上架**：把該版標為已上架、允許自動更新，且沒有鎖定。上架後使用者電腦才會下載。
+6. **git tag**：`git tag v<版本>`（有遠端就一併 push）。
+
+上架後不要用同一個版本號重傳不同內容：已裝該版的電腦不會再下載。
+
+### 撤回
+
+在更新來源關掉該版的「上架」或「允許自動更新」旗標，**不要刪檔**。同時把共用資料夾裡該版的安裝包移走。
+
+- 撤回只讓還沒裝到的電腦不再拿到它；已安裝的電腦**不會降版**。
+- 要修正已經裝到的電腦（撤回的是最高版時一定要做），發一個**版本號更高**的版本。
