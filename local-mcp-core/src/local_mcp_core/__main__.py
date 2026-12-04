@@ -8,6 +8,7 @@ import tomllib
 import uvicorn
 
 from .server import build_server, find_project
+from .stdio import run_stdio
 
 HOST = "127.0.0.1"
 
@@ -34,7 +35,7 @@ def serve_stdio(project_dir):
         errors="backslashreplace",
         write_through=True,
     )
-    build_server(project_dir).run()
+    run_stdio(build_server(project_dir))
 
 
 def serve_http(project_dir):

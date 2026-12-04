@@ -1,0 +1,119 @@
+"""Build what goes onto a user's computer: version directories and the launcher.
+
+Runs on the developer's computer (Windows; needs uv and the internet):
+
+    uv run python -m local_mcp_core.build <project dir> <versions dir>
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.request
+import zipfile
+from pathlib import Path
+
+# The last 3.12 that python.org published Windows binaries for. The hash matches the digest in
+# the release's .sigstore bundle.
+PYTHON_VERSION = "3.12.10"
+EMBED_NAME = f"python-{PYTHON_VERSION}-embed-amd64.zip"
+EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/{EMBED_NAME}"
+EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+
+
+def embeddable_zip() -> Path:
+    """The official embeddable Python, downloaded once and verified on every use."""
+    cache = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "local-mcp-core" / "cache"
+    path = cache / EMBED_NAME
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == EMBED_SHA256:
+        return path
+    with urllib.request.urlopen(EMBED_URL, timeout=300) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != EMBED_SHA256:
+        raise ValueError(f"SHA-256 mismatch for {EMBED_URL}")
+    cache.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(f".{os.getpid()}.partial")
+    partial.write_bytes(data)
+    os.replace(partial, path)
+    return path
+
+
+def _extract_python(destination: Path) -> None:
+    with zipfile.ZipFile(embeddable_zip()) as archive:
+        archive.extractall(destination)
+
+
+def _uv(project_dir: Path, *args) -> None:
+    # stdout stays free for main(), which prints the built directory for scripts to capture.
+    command = [os.environ.get("UV", "uv"), *map(str, args)]
+    subprocess.run(command, cwd=project_dir, check=True, stdout=sys.stderr)
+
+
+def build_launcher(destination: Path) -> None:
+    """Fill `launcher\\`: its own copy of the embeddable Python, plus launcher.py."""
+    _extract_python(destination)
+    shutil.copy(Path(__file__).with_name("launcher.py"), destination)
+
+
+def build_version(project_dir: Path, versions_dir: Path) -> Path:
+    """Build `<versions_dir>\\<version>\\` from the project's uv.lock. Rebuilding overwrites."""
+    project_dir = Path(project_dir).resolve()
+    pyproject = tomllib.loads((project_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    version = pyproject["project"]["version"]
+    # The launcher orders versions with the standard library only, so: dotted numbers.
+    if not re.fullmatch(r"\d+(\.\d+)*", version):
+        raise ValueError(f"project.version must be dotted numbers such as 1.2.3, got {version!r}")
+
+    versions_dir = Path(versions_dir).resolve()
+    target = versions_dir / version
+    staging = versions_dir / f"{version}.partial"  # not a version number: never launched
+    shutil.rmtree(staging, ignore_errors=True)
+    runtime = staging / "runtime"
+    _extract_python(runtime)
+    # No `import site`: it would also load the user's own %APPDATA% site-packages.
+    (runtime / "python312._pth").write_text("python312.zip\n.\nLib\\site-packages\n")
+    site_packages = runtime / "Lib" / "site-packages"
+
+    install = ["pip", "install", "--python-version", "3.12"]
+    install += ["--python-platform", "x86_64-pc-windows-msvc", "--target", site_packages]
+    with tempfile.TemporaryDirectory() as tmp:
+        requirements = Path(tmp) / "requirements.txt"
+        export = ["export", "--quiet", "--locked", "--no-dev", "--no-editable", "--no-emit-project"]
+        _uv(project_dir, *export, "--output-file", requirements)
+        # uv would reuse a stale build of a core that is a local path dependency.
+        _uv(project_dir, *install, "--refresh-package", "local-mcp-core", "-r", requirements)
+        _uv(project_dir, "build", "--wheel", "--out-dir", tmp)
+        _uv(project_dir, *install, "--no-deps", next(Path(tmp).glob("*.whl")))
+    # Script wrappers uv generates: self-made .exe files with build machine paths in them.
+    shutil.rmtree(site_packages / "bin", ignore_errors=True)
+    # Faster first start. Hash-based and unchecked, because unzipping does not keep mtimes.
+    subprocess.run(
+        [runtime / "python.exe", "-m", "compileall", "-q"]
+        + ["--invalidation-mode", "unchecked-hash", site_packages],
+        check=False,  # some dependency shipping a file that does not compile is not our problem
+        stdout=subprocess.DEVNULL,
+    )
+    for name in ("pyproject.toml", "config.default.toml"):
+        shutil.copy(project_dir / name, staging)
+
+    if target.exists():
+        shutil.rmtree(target)
+    staging.rename(target)
+    return target
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m local_mcp_core.build")
+    parser.add_argument("project_dir", type=Path)
+    parser.add_argument("versions_dir", type=Path)
+    args = parser.parse_args()
+    print(build_version(args.project_dir, args.versions_dir))
+
+
+if __name__ == "__main__":
+    main()

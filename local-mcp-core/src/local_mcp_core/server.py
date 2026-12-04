@@ -10,7 +10,11 @@ from mcp.server import MCPServer
 
 
 def find_project() -> Path:
-    """The nearest directory, from the cwd upwards, that holds a pyproject.toml."""
+    """The version directory when installed, else the nearest pyproject.toml from the cwd upwards."""
+    # Installed: the runtime is `versions\<version>\runtime`. The cwd is the client's choice.
+    version_dir = Path(sys.prefix).parent
+    if version_dir.parent.name == "versions":
+        return version_dir
     for directory in (Path.cwd(), *Path.cwd().parents):
         if (directory / "pyproject.toml").is_file():
             return directory
