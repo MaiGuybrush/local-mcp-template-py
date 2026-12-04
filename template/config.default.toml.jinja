@@ -1,6 +1,6 @@
 # Default settings of this version. A user overrides single values in `config\config.toml`;
 # an override of a key not listed here is ignored.
-# ([core] log_*, ready_* and update_* keys always exist.)
+# ([core] log_*, ready_*, update_* and http_idle_* keys always exist.)
 # Only add keys: never give an existing one a new meaning.
 
 [core]
@@ -10,6 +10,8 @@ http_port = {{ http_port }}
 ready_timeout_seconds = 15
 # Installed and serving: how often to look for a newer version (also once when ready).
 update_check_interval_seconds = 14400
+# HTTP mode: restart into a newer version after this long without a request in progress.
+http_idle_restart_seconds = 600
 # Logs: one file per process. DEBUG, INFO, WARNING or ERROR.
 log_level = "INFO"
 log_max_bytes = 10485760

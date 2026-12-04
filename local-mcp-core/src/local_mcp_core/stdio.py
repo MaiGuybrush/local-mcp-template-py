@@ -23,12 +23,13 @@ from . import logs
 EOF_GRACE = 0.1
 
 
-def _exit_now() -> NoReturn:
+def exit_now(code: int = 0) -> NoReturn:
+    """Exit without finalizing: whatever is still running cannot hold the process back."""
     logs.log.info("stopped")  # logs.session() never gets to say it
     logging.shutdown()
     sys.stdout.flush()
     sys.stderr.flush()
-    os._exit(0)
+    os._exit(code)
 
 
 class _ExitOnEof:
@@ -54,7 +55,7 @@ class _ExitOnEof:
         try:
             return await self._stream.__anext__()
         except StopAsyncIteration:
-            timer = threading.Timer(EOF_GRACE, _exit_now)
+            timer = threading.Timer(EOF_GRACE, exit_now)
             timer.daemon = True
             timer.start()
             raise
@@ -71,4 +72,4 @@ async def _serve(mcp: MCPServer, on_serving: Callable[[], None]) -> None:
 
 def run_stdio(mcp: MCPServer, on_serving: Callable[[], None] = lambda: None) -> NoReturn:
     anyio.run(_serve, mcp, on_serving)
-    _exit_now()
+    exit_now()

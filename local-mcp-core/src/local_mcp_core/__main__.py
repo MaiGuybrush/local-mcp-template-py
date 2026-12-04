@@ -10,7 +10,7 @@ import uvicorn
 
 from . import config, localhost, logs, update
 from .server import build_server, find_project
-from .stdio import run_stdio
+from .stdio import exit_now, run_stdio
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -63,9 +63,14 @@ def serve_http(project_dir):
         update.start()
         logging.getLogger(__package__).info("serving http://%s:%d/mcp", localhost.HOST, port)
         # Not MCPServer.run(): uvicorn's default logging writes its access log to stdout.
-        server = uvicorn.Server(uvicorn.Config(app, log_config=None))
+        # The timeout: a client's open stream would keep the server from ever shutting down.
+        settings = uvicorn.Config(app, log_config=None, timeout_graceful_shutdown=2)
+        server = uvicorn.Server(settings)
+        restart = update.restart_when_idle(server)
         with contextlib.suppress(KeyboardInterrupt):
             server.run(sockets=[sock])
+    if restart.is_set():
+        exit_now(localhost.RESTART_EXIT)
 
 
 if __name__ == "__main__":

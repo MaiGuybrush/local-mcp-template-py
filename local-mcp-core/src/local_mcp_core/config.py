@@ -20,6 +20,7 @@ CORE_DEFAULTS = {
     "core": {
         "ready_timeout_seconds": 15,  # read by the launcher too
         "update_check_interval_seconds": 4 * 60 * 60,
+        "http_idle_restart_seconds": 10 * 60,
         "log_level": "INFO",
         "log_max_bytes": 10 * 1024 * 1024,
         "log_backup_count": 3,

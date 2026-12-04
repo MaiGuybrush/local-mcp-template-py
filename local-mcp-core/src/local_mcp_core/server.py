@@ -16,14 +16,30 @@ from .config import find_project
 
 log = logging.getLogger(__name__)
 
+# Open as long as a client is connected, or only keeping the connection alive: not use.
+_NOT_USE = ("subscriptions/listen", "ping")
+# ponytail: one server per process, so its activity is module state.
+_in_progress = 0
+_idle_since = time.monotonic()
+
+
+def idle_seconds() -> float:
+    """For how long no request has been in progress. HTTP requests would not tell: a connected
+    client keeps one open."""
+    return 0 if _in_progress else time.monotonic() - _idle_since
+
 
 def _observer():
-    """Middleware that logs each negotiated protocol version once, and every tool call."""
+    """Middleware that logs each negotiated protocol version once and every tool call, and
+    keeps track of `idle_seconds()`."""
     versions = set()
 
     async def observe(ctx, call_next):
+        global _in_progress, _idle_since
         started = time.perf_counter()
         ok = False
+        used = ctx.method not in _NOT_USE
+        _in_progress += used
         try:
             result = await call_next(ctx)
             version = None
@@ -38,6 +54,9 @@ def _observer():
             ok = not (result or {}).get("isError")
             return result
         finally:
+            if used:
+                _in_progress -= 1
+                _idle_since = time.monotonic()
             # Name, duration and outcome only: never the arguments or the result.
             if ctx.method == "tools/call":
                 name = (ctx.params or {}).get("name")

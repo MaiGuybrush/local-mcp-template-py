@@ -88,6 +88,18 @@ def installed(root: Path) -> list[Path]:
     return sorted(found, key=lambda path: number(path.name), reverse=True)
 
 
+def usable(root: Path, state: Path) -> list[Path]:
+    """What the launcher picks from, newest first: it passes over a version marked bad unless
+    that version has been healthy once, or no other is left."""
+    present = installed(root)
+    found = [
+        path
+        for path in present
+        if (path / "healthy").is_file() or not (state / "bad" / path.name).is_file()
+    ]
+    return found or present
+
+
 def in_use(program: Path) -> bool:
     """Windows refuses to open a running program for writing."""
     try:
@@ -189,14 +201,7 @@ def install(root: Path, project: dict, defaults: dict, shortcut_dir: Path, log: 
     if added:
         running = add_version(root, version, log)
     else:
-        # What the launcher will run: it passes over a version marked bad unless that version
-        # has been healthy once.
-        usable = [
-            path
-            for path in present
-            if (path / "healthy").is_file() or not (root / "state" / "bad" / path.name).is_file()
-        ]
-        running = (usable or present)[0]
+        running = usable(root, root / "state")[0]
         self_check(running, root, log)
 
     command = f"{launcher / 'python.exe'} {launcher / 'launcher.py'}"
