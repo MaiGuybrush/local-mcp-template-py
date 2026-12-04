@@ -100,3 +100,29 @@ def test_http_serves_hello_to_both_eras_on_configured_port(project, port, tmp_pa
 
     assert out.read_bytes() == b""
     assert b"noise in tool" in err.read_bytes()
+
+
+def test_self_check_loads_the_server_and_exits_without_writing_data(project):
+    # Fails by timeout if it serves: stdin stays open, so a server would never exit.
+    process = subprocess.Popen(
+        COMMAND + ["--self-check"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        process.wait(timeout=60)
+        out, err = process.stdout.read(), process.stderr.read()
+    finally:
+        process.kill()
+    assert (process.returncode, out) == (0, b""), err
+    assert b"noise in register" in err
+    assert not (project / ".dev" / "data").exists()
+
+
+def test_self_check_fails_when_the_server_cannot_load(project):
+    (project / "config.default.toml").write_text("not toml", encoding="utf-8")
+    command = COMMAND + ["--self-check"]
+    result = subprocess.run(command, check=False, capture_output=True, timeout=60)
+    assert result.returncode == 1
+    assert b"TOMLDecodeError" in result.stderr

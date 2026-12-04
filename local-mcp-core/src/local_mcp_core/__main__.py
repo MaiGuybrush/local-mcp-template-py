@@ -18,10 +18,17 @@ def main(argv: list[str] | None = None) -> None:
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--stdio", action="store_true", help="serve over stdio (default)")
     transport.add_argument("--http", action="store_true", help="serve Streamable HTTP on localhost")
+    transport.add_argument(
+        "--self-check", action="store_true", help="load the server, then exit without serving"
+    )
     args = parser.parse_args(argv)
     project_dir = find_project()
-    with logs.session(project_dir, "http" if args.http else "stdio"):
-        if args.http:
+    mode = "self-check" if args.self_check else "http" if args.http else "stdio"
+    with logs.session(project_dir, mode):
+        if args.self_check:
+            # Dependencies, settings and tools. Never mark_ready(): nothing may write `data`.
+            build_server(project_dir)
+        elif args.http:
             serve_http(project_dir)
         else:
             serve_stdio(project_dir)

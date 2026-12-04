@@ -2,7 +2,7 @@
 
 Runs on the developer's computer (Windows; needs uv and the internet):
 
-    uv run python -m local_mcp_core.build <project dir> <versions dir>
+    uv run python -m local_mcp_core.build <project dir> <versions dir> [--installer <dir>]
 """
 
 import argparse
@@ -24,6 +24,18 @@ PYTHON_VERSION = "3.12.10"
 EMBED_NAME = f"python-{PYTHON_VERSION}-embed-amd64.zip"
 EMBED_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/{EMBED_NAME}"
 EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+
+
+# The installer package's entry point.
+INSTALL_CMD = """\
+@echo off
+chcp 65001 >nul
+if not exist "%~dp0launcher\\python.exe" (echo 請先把整個 zip 解壓縮，再執行 install.cmd。& pause & exit /b 1)
+"%~dp0launcher\\python.exe" -X utf8 "%~dp0install.py" %*
+set "code=%errorlevel%"
+pause
+exit /b %code%
+"""
 
 
 def embeddable_zip() -> Path:
@@ -107,12 +119,48 @@ def build_version(project_dir: Path, versions_dir: Path) -> Path:
     return target
 
 
+def build_installer(version_dir: Path, destination: Path) -> Path:
+    """`<destination>\\<project>-<version>-installer.zip`: what a user unzips and double-clicks.
+
+    Takes a built version directory. Rebuilding overwrites.
+    """
+    version_dir = Path(version_dir).resolve()
+    pyproject = tomllib.loads((version_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    destination = Path(destination).resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination / f"{project['name']}-{project['version']}-installer.zip"
+    with tempfile.TemporaryDirectory() as tmp:
+        package = Path(tmp) / "package"
+        build_launcher(package / "launcher")
+        shutil.copy(Path(__file__).with_name("install.py"), package)
+        # CRLF however this file was checked out: cmd misreads LF batch files.
+        (package / "install.cmd").write_bytes(INSTALL_CMD.replace("\n", "\r\n").encode("utf-8"))
+        # The version stays zipped: unzipping thousands of files with Explorer takes minutes.
+        shutil.make_archive(str(package / "version"), "zip", version_dir)
+        archive = shutil.make_archive(str(Path(tmp) / "installer"), "zip", package)
+        # Nobody picking the file up from a shared folder may ever see half of it.
+        partial = target.with_name(target.name + ".partial")
+        shutil.copyfile(archive, partial)
+        os.replace(partial, target)
+    return target
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m local_mcp_core.build")
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("versions_dir", type=Path)
+    parser.add_argument(
+        "--installer",
+        type=Path,
+        metavar="DIR",
+        help="also build the installer package into DIR; its path is the second line printed",
+    )
     args = parser.parse_args()
-    print(build_version(args.project_dir, args.versions_dir))
+    version_dir = build_version(args.project_dir, args.versions_dir)
+    print(version_dir)
+    if args.installer:
+        print(build_installer(version_dir, args.installer))
 
 
 if __name__ == "__main__":

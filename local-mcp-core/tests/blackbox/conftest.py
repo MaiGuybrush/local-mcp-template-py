@@ -30,6 +30,7 @@ dependencies = ["local-mcp-core"]
 [tool.local-mcp]
 register = "blackbox_mcp:register"
 display-name = "Black Box"
+department-folder = "Test-Dept"
 
 [tool.uv.sources]
 local-mcp-core = {{ path = "{CORE.as_posix()}" }}
