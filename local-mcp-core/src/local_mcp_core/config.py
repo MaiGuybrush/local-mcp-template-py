@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 CORE_DEFAULTS = {
     "core": {
         "ready_timeout_seconds": 15,  # read by the launcher too
+        "update_check_interval_seconds": 4 * 60 * 60,
         "log_level": "INFO",
         "log_max_bytes": 10 * 1024 * 1024,
         "log_backup_count": 3,
@@ -35,7 +36,7 @@ _settings: dict = {}
 _ready = False
 
 
-def _installed_version_dir() -> Path | None:
+def installed_version_dir() -> Path | None:
     """The `versions/<version>` directory whose `runtime` is running, when installed."""
     version_dir = Path(sys.prefix).parent
     return version_dir if version_dir.parent.name == "versions" else None
@@ -43,7 +44,7 @@ def _installed_version_dir() -> Path | None:
 
 def find_project() -> Path:
     """The installed version directory; from source, the nearest pyproject.toml upwards."""
-    if version_dir := _installed_version_dir():
+    if version_dir := installed_version_dir():
         return version_dir
     for directory in (Path.cwd(), *Path.cwd().parents):
         if (directory / "pyproject.toml").is_file():
@@ -55,7 +56,7 @@ def home_dir(project_dir: Path) -> Path:
     """The directory that holds `config`, `data`, `logs` and `state`."""
     if home := os.environ.get("LOCAL_MCP_HOME"):
         return Path(home).resolve()
-    if version_dir := _installed_version_dir():
+    if version_dir := installed_version_dir():
         return version_dir.parent.parent
     return project_dir / ".dev"
 
@@ -119,7 +120,7 @@ def mark_ready() -> None:
     A self-check loads a server without ever calling this.
     """
     global _ready
-    if version_dir := _installed_version_dir():
+    if version_dir := installed_version_dir():
         (version_dir / "healthy").touch()  # name frozen: installed launchers look for it
     _ready = True
 
