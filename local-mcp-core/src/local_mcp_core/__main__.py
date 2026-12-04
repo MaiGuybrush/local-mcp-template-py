@@ -3,10 +3,10 @@
 import argparse
 import io
 import sys
-import tomllib
 
 import uvicorn
 
+from . import config, logs
 from .server import build_server, find_project
 from .stdio import run_stdio
 
@@ -20,10 +20,11 @@ def main(argv: list[str] | None = None) -> None:
     transport.add_argument("--http", action="store_true", help="serve Streamable HTTP on localhost")
     args = parser.parse_args(argv)
     project_dir = find_project()
-    if args.http:
-        serve_http(project_dir)
-    else:
-        serve_stdio(project_dir)
+    with logs.session(project_dir, "http" if args.http else "stdio"):
+        if args.http:
+            serve_http(project_dir)
+        else:
+            serve_stdio(project_dir)
 
 
 def serve_stdio(project_dir):
@@ -35,15 +36,18 @@ def serve_stdio(project_dir):
         errors="backslashreplace",
         write_through=True,
     )
-    run_stdio(build_server(project_dir))
+    mcp = build_server(project_dir)
+    config.mark_ready()
+    run_stdio(mcp)
 
 
 def serve_http(project_dir):
     sys.stdout = sys.stderr
-    config = tomllib.loads((project_dir / "config.default.toml").read_text(encoding="utf-8"))
     app = build_server(project_dir).streamable_http_app(host=HOST)
+    port = config.current()["core"]["http_port"]
+    config.mark_ready()
     # Not MCPServer.run(): uvicorn's default logging writes its access log to stdout.
-    uvicorn.run(app, host=HOST, port=config["core"]["http_port"], log_config=None)
+    uvicorn.run(app, host=HOST, port=port, log_config=None)
 
 
 if __name__ == "__main__":

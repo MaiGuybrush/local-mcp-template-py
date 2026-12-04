@@ -7,6 +7,10 @@ import os
 import site
 import sys
 
+from .config import data_dir, settings
+
+__all__ = ["data_dir", "settings"]
+
 # The embeddable runtime of a version package runs without `import site`, so .pth files are not
 # processed, and pywin32 (which `mcp` imports) needs its own. A venv has them processed already.
 if sys.flags.no_site:

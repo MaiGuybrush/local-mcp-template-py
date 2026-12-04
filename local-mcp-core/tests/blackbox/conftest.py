@@ -123,6 +123,7 @@ class Install:
 
     def popen(self, *args: str, **kwargs) -> subprocess.Popen:
         env = {**os.environ, **USER_ENV}
+        env.pop("LOCAL_MCP_HOME", None)  # the developer's own must not leak into the install
         process = subprocess.Popen(self.command(*args), cwd=self.cwd, env=env, **kwargs)
         self.processes.append(process)
         return process

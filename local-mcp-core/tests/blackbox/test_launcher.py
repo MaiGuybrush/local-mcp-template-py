@@ -20,6 +20,9 @@ async def test_launcher_serves_the_version_package_over_stdio(install, mode):
     async with install.stdio_client(mode) as client:
         assert (await client.call_tool("hello", {"name": "user"})).content[0].text == "hello user"
         assert (await client.call_tool("uses_pywin32", {})).structured_content == {"result": True}
+    # Installed mode: home is the install root, and nothing lands in the client's cwd.
+    assert list((install.root / "logs").glob("*.log"))
+    assert list(install.cwd.iterdir()) == [install.cwd / "pyproject.toml"]
 
 
 @pytest.mark.anyio
@@ -88,6 +91,8 @@ def test_whole_chain_exits_within_300ms_of_stdin_eof(install, busy):
     process.wait(timeout=20)
     assert time.monotonic() - closed < 0.3
     assert process.returncode == 0
+    (log,) = (install.root / "logs").glob("*.log")
+    assert "stopped" in log.read_text(encoding="utf-8")
 
 
 def test_the_package_ships_no_self_made_exe(install):

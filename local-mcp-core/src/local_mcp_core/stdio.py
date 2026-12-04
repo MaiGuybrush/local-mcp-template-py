@@ -16,11 +16,14 @@ import anyio
 from mcp.server import MCPServer
 from mcp.server.stdio import stdio_server
 
+from . import logs
+
 # Seconds for the server to wind down after EOF. The launcher still needs to exit afterwards.
 EOF_GRACE = 0.1
 
 
 def _exit_now() -> NoReturn:
+    logs.log.info("stopped")  # logs.session() never gets to say it
     logging.shutdown()
     sys.stdout.flush()
     sys.stderr.flush()
