@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Release: test, build the version package and the installer package, upload the version package.
+# Run in Git Bash. Safe to run again: the same version is overwritten.
+#
+# Settings of this computer go in upload_dist.local.env next to this script (never commit it):
+#   INSTALLER_DIR='\\<server>\<share>\<folder>'   required: where installer packages are put
+#   INSTALLER_KEEP=3                            installer packages kept there (default 3)
+#   MCP_UPLOAD_KEY='<key>'                      write key; leave out if you have none
+set -euo pipefail
+cd "$(dirname "$0")"
+
+OWNER={{ owner | quote }}
+UPLOAD_HOST={{ upload_host | quote }}
+
+fail() {
+  echo "upload_dist.sh: $*" >&2
+  exit 1
+}
+
+if [ -f upload_dist.local.env ]; then
+  . <(tr -d '\r' < upload_dist.local.env)
+fi
+[ -n "${INSTALLER_DIR:-}" ] || fail "set INSTALLER_DIR in upload_dist.local.env (see the top of this script)."
+key="${MCP_UPLOAD_KEY:-}"
+unset MCP_UPLOAD_KEY # only the upload command gets it
+
+uv sync
+uv run python -c "import mcp_update_appmanager.upload" || fail "cannot upload: the internal package mcp-update-appmanager is not installed.
+Scaffold answer internal_package_url adds it; for this project, add it to pyproject.toml
+(dependencies and [tool.uv.sources]). Nothing was built."
+
+uv run pytest
+
+# Python prints CRLF on Windows.
+read -r name version < <(uv run python -c "import tomllib
+project = tomllib.load(open('pyproject.toml', 'rb'))['project']
+print(project['name'], project['version'])" | tr -d '\r')
+package="dist/$name-$version-win-amd64.zip"
+
+uv run python -m local_mcp_core.build . dist/versions --package dist \
+  --installer "$INSTALLER_DIR" --keep "${INSTALLER_KEEP:-3}"
+
+upload=(--app "$name" --version "$version" --owner "$OWNER")
+if [ -n "$UPLOAD_HOST" ]; then
+  upload+=(--host "$UPLOAD_HOST")
+fi
+if [ -n "$key" ]; then
+  export MCP_UPLOAD_KEY="$key"
+fi
+uv run python -m mcp_update_appmanager.upload "${upload[@]}" "$package" "$package.sha256"
+
+echo "Uploaded $name $version. Next: check the version and its files are there, release it, git tag."

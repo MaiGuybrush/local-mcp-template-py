@@ -2,7 +2,8 @@
 
 Runs on the developer's computer (Windows; needs uv and the internet):
 
-    uv run python -m local_mcp_core.build <project dir> <versions dir> [--installer <dir>]
+    uv run python -m local_mcp_core.build <project dir> <versions dir>
+        [--package <dir>] [--installer <dir> [--keep <n>]]
 """
 
 import argparse
@@ -17,6 +18,8 @@ import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
+
+from .install import number
 
 # The last 3.12 that python.org published Windows binaries for. The hash matches the digest in
 # the release's .sigstore bundle.
@@ -119,17 +122,66 @@ def build_version(project_dir: Path, versions_dir: Path) -> Path:
     return target
 
 
+def _stem(version_dir: Path) -> str:
+    """`<project>-<version>`, the start of every package's file name."""
+    text = (version_dir / "pyproject.toml").read_text(encoding="utf-8")
+    project = tomllib.loads(text)["project"]
+    return f"{project['name']}-{project['version']}"
+
+
+def _zip_version(version_dir: Path, target: Path) -> None:
+    """Zip root = the version directory's contents."""
+    # Without the health marker a version dir gets once it has been run: shipped, it would
+    # stop the launcher from ever rolling that version back.
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for path in sorted(version_dir.rglob("*")):
+            if path != version_dir / "healthy":
+                zipped.write(path, path.relative_to(version_dir))
+
+
+def build_package(version_dir: Path, destination: Path) -> Path:
+    """`<destination>\\<project>-<version>-win-amd64.zip` and `<that>.sha256`: what is uploaded.
+
+    Takes a built version directory. Rebuilding overwrites.
+    """
+    version_dir = Path(version_dir).resolve()
+    destination = Path(destination).resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination / f"{_stem(version_dir)}-win-amd64.zip"
+    _zip_version(version_dir, target)
+    with target.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    target.with_name(target.name + ".sha256").write_bytes(f"{digest}  {target.name}\n".encode())
+    return target
+
+
+def prune_installers(installer: Path, keep: int) -> None:
+    """Keep the `keep` highest versions of this project's installer packages next to `installer`.
+
+    `installer`, the one just built, always stays.
+    """
+    name = installer.name.removesuffix("-installer.zip").rsplit("-", 1)[0]
+    pattern = re.compile(re.escape(name) + r"-(\d+(?:\.\d+)*)-installer\.zip")
+    found = [
+        (number(m[1]), p) for p in installer.parent.iterdir() if (m := pattern.fullmatch(p.name))
+    ]
+    for _, path in sorted(found, reverse=True)[keep:]:
+        if path.name != installer.name:
+            try:
+                path.unlink()
+            except OSError as error:  # in use on the shared folder: next release gets it
+                print(f"could not remove an old installer package: {error}", file=sys.stderr)
+
+
 def build_installer(version_dir: Path, destination: Path) -> Path:
     """`<destination>\\<project>-<version>-installer.zip`: what a user unzips and double-clicks.
 
     Takes a built version directory. Rebuilding overwrites.
     """
     version_dir = Path(version_dir).resolve()
-    pyproject = tomllib.loads((version_dir / "pyproject.toml").read_text(encoding="utf-8"))
-    project = pyproject["project"]
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=True)
-    target = destination / f"{project['name']}-{project['version']}-installer.zip"
+    target = destination / f"{_stem(version_dir)}-installer.zip"
     with tempfile.TemporaryDirectory() as tmp:
         package = Path(tmp) / "package"
         build_launcher(package / "launcher")
@@ -137,12 +189,7 @@ def build_installer(version_dir: Path, destination: Path) -> Path:
         # CRLF however this file was checked out: cmd misreads LF batch files.
         (package / "install.cmd").write_bytes(INSTALL_CMD.replace("\n", "\r\n").encode("utf-8"))
         # The version stays zipped: unzipping thousands of files with Explorer takes minutes.
-        # Without the health marker a version dir gets once it has been run: shipped, it would
-        # stop the launcher from ever rolling that version back.
-        with zipfile.ZipFile(package / "version.zip", "w", zipfile.ZIP_DEFLATED) as zipped:
-            for path in sorted(version_dir.rglob("*")):
-                if path != version_dir / "healthy":
-                    zipped.write(path, path.relative_to(version_dir))
+        _zip_version(version_dir, package / "version.zip")
         archive = shutil.make_archive(str(Path(tmp) / "installer"), "zip", package)
         # Nobody picking the file up from a shared folder may ever see half of it.
         partial = target.with_name(target.name + ".partial")
@@ -156,16 +203,33 @@ def main() -> None:
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("versions_dir", type=Path)
     parser.add_argument(
-        "--installer",
+        "--package",
         type=Path,
         metavar="DIR",
-        help="also build the installer package into DIR; its path is the second line printed",
+        help="also build the version package and its .sha256 into DIR",
+    )
+    parser.add_argument(
+        "--installer", type=Path, metavar="DIR", help="also build the installer package into DIR"
+    )
+    parser.add_argument(
+        "--keep",
+        type=int,
+        default=3,
+        metavar="N",
+        help="installer packages of this project to keep in the --installer DIR (default 3)",
     )
     args = parser.parse_args()
+    if args.keep < 1:
+        parser.error("--keep must be at least 1")
+    # One line per thing built: version directory, version package, installer package.
     version_dir = build_version(args.project_dir, args.versions_dir)
     print(version_dir)
+    if args.package:
+        print(build_package(version_dir, args.package))
     if args.installer:
-        print(build_installer(version_dir, args.installer))
+        installer = build_installer(version_dir, args.installer)
+        print(installer)
+        prune_installers(installer, args.keep)
 
 
 if __name__ == "__main__":
